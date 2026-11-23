@@ -73,7 +73,14 @@ func Load(repo *repository.Repository, Identifier objects.MAC) (*Snapshot, error
 	}
 	for i := range hdr.Sources {
 		snapshot.sourceViews[i] = &SourceView{snapshot: snapshot, sourceIndex: i}
+		fs, err := snapshot.Filesystem()
+		if err != nil {
+			return nil, err
+		}
+
+		snapshot.sourceViews[i].fs = fs
 	}
+
 
 	repo.Logger().Trace("snapshot", "%x: Load()", snapshot.Header.GetIndexShortID())
 	return snapshot, nil

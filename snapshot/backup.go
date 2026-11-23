@@ -1,11 +1,13 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"math"
 	"mime"
@@ -1297,6 +1299,14 @@ func (sourceCtx *sourceContext) buildSummaries(builder *Builder, directories []s
 }
 
 func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers.Chunker, chkId int, pathname string) (objects.MAC, error) {
+	if sourceCtx.source.PreviousSnap != nil {
+		return sourceCtx.buildDirpackMerge(builder, chunker, chkId, pathname)
+	} else {
+		return sourceCtx.buildDirpackNormal(builder, chunker, chkId, pathname)
+	}
+}
+
+func (sourceCtx *sourceContext) buildDirpackNormal(builder *Builder, chunker *chunkers.Chunker, chkId int, pathname string) (objects.MAC, error) {
 	pr, pw := io.Pipe()
 	resCh := make(chan chunkifyResult, 1)
 
@@ -1328,6 +1338,148 @@ func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers
 
 		default:
 			err := fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+	}
+
+	pw.Close()
+	res := <-resCh
+	if res.err != nil {
+		return objects.NilMac, fmt.Errorf("chunkify failed for %s: %w", pathname, res.err)
+	}
+
+	return res.mac, nil
+}
+
+func (sourceCtx *sourceContext) buildDirpackMerge(builder *Builder, chunker *chunkers.Chunker, chkId int, pathname string) (objects.MAC, error) {
+	pr, pw := io.Pipe()
+	resCh := make(chan chunkifyResult, 1)
+
+	go func() {
+		mac, err := builder.chunkifyDirpack(chunker, chkId, pr)
+		resCh <- chunkifyResult{mac: mac, err: err}
+	}()
+
+	prevFrames, err := sourceCtx.source.PreviousSnap.sourceViews[0].fs.LoadDirpackMapFrames(pathname)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
+		// This is a new directory so no dirpack in the previous snapshot, fake
+		// it with an empty iterator so that we construct it from our current
+		// scanlog.
+		prevFrames = func(func([]byte, error) bool) {}
+	}
+	nextFrame, stop := iter.Pull2(prevFrames)
+	defer stop()
+
+	// Sorry not sorry
+	nextDecodedFrame := func() (uint8, []byte, string, error, bool) {
+		f, err, ok := nextFrame()
+		if err != nil {
+			return 0, nil, "", err, ok
+		}
+
+		if !ok {
+			return 0, nil, "", nil, ok
+		}
+
+		rd := bytes.NewReader(f)
+		typ, siz, err := vfs.ReadDirPackHdr(rd)
+		var entry vfs.Entry
+		lrd := io.LimitReader(rd, int64(siz-uint32(len(entry.MAC))))
+		err = msgpack.NewDecoder(lrd).Decode(&entry)
+		if err != nil {
+			return 0, nil, "", err, ok
+		}
+
+		return typ, f, entry.FileInfo.Lname, nil, ok
+	}
+
+	typ, f, lname, err, ok := nextDecodedFrame()
+	if err != nil {
+		pw.CloseWithError(err)
+		return objects.NilMac, err
+	}
+
+	for e := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
+		if err := builder.AppContext().Err(); err != nil {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
+		// Current entry is after those entries, just push them back
+		for ok && path.Join(pathname, lname) < e.Path {
+			if _, err := pw.Write(f); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			// go to next entry and check again
+			typ, f, lname, err, ok = nextDecodedFrame()
+			if err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+		}
+
+		if ok && path.Join(pathname, lname) == e.Path {
+			// We only allow adding new directories for now. Changing type is
+			// never possible.
+			// Overwriting files will come later because it means you need to
+			// handle summaries, and ctidx with deletion.
+			if e.Kind == scanlog.KindFile || e.Kind != scanlog.EntryKind(typ) {
+				err = fmt.Errorf("collision during merge of vfs %s", e.Path)
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			if _, err := pw.Write(f); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			typ, f, lname, err, ok = nextDecodedFrame()
+			if err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			continue
+		}
+
+		switch e.Kind {
+		case scanlog.KindFile:
+			if err := writeFrame(builder, pw, TypeVFSFile, e.Payload); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+		case scanlog.KindDirectory:
+			if err := writeFrame(builder, pw, TypeVFSDirectory, e.Payload); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+		default:
+			err := fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+	}
+
+	// There might still be more entries that sort after us
+	for ok {
+		if _, err := pw.Write(f); err != nil {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
+		// go to next entry and check again
+		typ, f, _, err, ok = nextDecodedFrame()
+		if err != nil {
 			pw.CloseWithError(err)
 			return objects.NilMac, err
 		}
@@ -1416,7 +1568,7 @@ func (sourceCtx *sourceContext) buildDirpacks(builder *Builder, directories []st
 	}
 
 	for idx, directory := range directories {
-		if err := sourceCtx.indexes.dirpackidx.Insert(directory, macs[idx]); err != nil {
+		if err := sourceCtx.indexes.dirpackidx.Update(directory, macs[idx]); err != nil {
 			return err
 		}
 	}
