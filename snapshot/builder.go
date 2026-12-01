@@ -381,6 +381,13 @@ func (snap *Builder) Commit() error {
 
 	snap.repository.PackerManager.Wait()
 
+	// Something could have happened while flushing the last packfiles, we need
+	// to check if it error'ed out.
+	// Relying on the Done() clause below is racy so explicitely check here.
+	if err := context.Cause(snap.appContext); err != nil {
+		return err
+	}
+
 	// We are done with packfiles we can flush the last state, either through
 	// the flusher, or manually here.
 	if snap.flushTick != nil {
