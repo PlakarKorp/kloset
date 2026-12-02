@@ -27,7 +27,7 @@ type Snapshot struct {
 	repository *repository.Repository
 	checkCache *caching.CheckCache
 
-	filesystem *vfs.Filesystem
+	sourceViews []*SourceView
 
 	Header *header.Header
 }
@@ -64,9 +64,14 @@ func Load(repo *repository.Repository, Identifier objects.MAC) (*Snapshot, error
 		return nil, err
 	}
 
-	snapshot := &Snapshot{}
-	snapshot.repository = repo
-	snapshot.Header = hdr
+	snapshot := &Snapshot{
+		sourceViews: make([]*SourceView, len(hdr.Sources)),
+		repository:  repo,
+		Header:      hdr,
+	}
+	for i := range hdr.Sources {
+		snapshot.sourceViews[i] = &SourceView{snapshot: snapshot, sourceIndex: i}
+	}
 
 	repo.Logger().Trace("snapshot", "%x: Load()", snapshot.Header.GetIndexShortID())
 	return snapshot, nil
