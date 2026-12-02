@@ -7,14 +7,19 @@ import (
 	"path"
 )
 
-func (snapshot *Snapshot) NewReader(pathname string) (io.ReadCloser, error) {
-	return NewReader(snapshot, pathname)
+func (sv *SourceView) NewReader(pathname string) (io.ReadCloser, error) {
+	return NewReader(sv, pathname)
 }
 
-func NewReader(snap *Snapshot, pathname string) (io.ReadCloser, error) {
+// Deprecated: this only looks up source 0, use SourceView.NewReader
+func (snapshot *Snapshot) NewReader(pathname string) (io.ReadCloser, error) {
+	return NewReader(snapshot.sourceViews[0], pathname)
+}
+
+func NewReader(sv *SourceView, pathname string) (io.ReadCloser, error) {
 	pathname = path.Clean(pathname)
 
-	fsc, err := snap.Filesystem()
+	fsc, err := sv.Filesystem()
 	if err != nil {
 		return nil, err
 	}
