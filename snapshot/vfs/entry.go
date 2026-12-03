@@ -9,7 +9,7 @@ import (
 	"io/fs"
 	"iter"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/PlakarKorp/kloset/connectors"
@@ -140,16 +140,12 @@ func NewEntry(parentPath string, record *connectors.Record) *Entry {
 		target = record.Target
 	}
 
-	ExtendedAttributes := record.ExtendedAttributes
-	sort.Slice(ExtendedAttributes, func(i, j int) bool {
-		return ExtendedAttributes[i] < ExtendedAttributes[j]
-	})
-
 	entry := &Entry{
-		Version:            versioning.FromString(VFS_ENTRY_VERSION),
-		FileInfo:           record.FileInfo,
-		SymlinkTarget:      target,
-		ExtendedAttributes: ExtendedAttributes,
+		Version:       versioning.FromString(VFS_ENTRY_VERSION),
+		FileInfo:      record.FileInfo,
+		SymlinkTarget: target,
+		// Needs to be a copy, we do not own the record
+		ExtendedAttributes: slices.Sorted(slices.Values(record.ExtendedAttributes)),
 		Tags:               []string{},
 		ParentPath:         parentPath,
 	}
