@@ -883,6 +883,8 @@ func (snap *Builder) checkVFSCache(sourceCtx *sourceContext, record *connectors.
 		return nil, nil
 	}
 
+	// NewEntry sorts, so we need to sort before comparison.
+	slices.Sort(record.ExtendedAttributes)
 	same = slices.Equal(entry.ExtendedAttributes, record.ExtendedAttributes)
 	if !same {
 		return nil, nil
