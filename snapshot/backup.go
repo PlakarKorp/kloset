@@ -890,6 +890,13 @@ func (snap *Builder) checkVFSCache(sourceCtx *sourceContext, record *connectors.
 		return nil, nil
 	}
 
+	// On fs you cannot change the target of a symlink without getting a new
+	// inode so this check might seem superfluous, but it protects us against
+	// ill-behaving importers.
+	if entry.SymlinkTarget != record.Target {
+		return nil, nil
+	}
+
 	record.FileInfo = entry.FileInfo
 
 	snap.emitter.PathCached(record.Pathname)
