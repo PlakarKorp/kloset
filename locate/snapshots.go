@@ -164,7 +164,11 @@ func LocateSnapshotByPrefix(repo *repository.Repository, prefix string) (objects
 		return objects.MAC{}, fmt.Errorf("no snapshot has prefix: %s", prefix)
 	}
 	if len(snapshots) > 1 {
-		return objects.MAC{}, fmt.Errorf("snapshot ID is ambiguous: %s (matches %d snapshots)", prefix, len(snapshots))
+		if prefix == "" {
+			return objects.MAC{}, fmt.Errorf("missing snapshot ID (repository has %d snapshots)", len(snapshots))
+		} else {
+			return objects.MAC{}, fmt.Errorf("snapshot ID is ambiguous: %s (matches %d snapshots)", prefix, len(snapshots))
+		}
 	}
 	return snapshots[0], nil
 }
