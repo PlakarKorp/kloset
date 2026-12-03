@@ -883,8 +883,17 @@ func (snap *Builder) checkVFSCache(sourceCtx *sourceContext, record *connectors.
 		return nil, nil
 	}
 
-	same = slices.Equal(entry.ExtendedAttributes, record.ExtendedAttributes)
+	// NewEntry sorts, so we need to sort before comparison.
+	exa := slices.Sorted(slices.Values(record.ExtendedAttributes))
+	same = slices.Equal(entry.ExtendedAttributes, exa)
 	if !same {
+		return nil, nil
+	}
+
+	// On fs you cannot change the target of a symlink without getting a new
+	// inode so this check might seem superfluous, but it protects us against
+	// ill-behaving importers.
+	if entry.SymlinkTarget != record.Target {
 		return nil, nil
 	}
 
