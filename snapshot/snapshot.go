@@ -51,7 +51,10 @@ func LogicalSize(repo *repository.Repository) (int, int64, error) {
 			continue
 		}
 		nSnapshots++
-		totalSize += int64(snap.Header.GetSource(0).Summary.Directory.Size + snap.Header.GetSource(0).Summary.Below.Size)
+		var totalSize int64
+		for _, sv := range snap.sourceViews {
+			totalSize += int64(sv.LogicalSize())
+		}
 		snap.Close()
 	}
 
