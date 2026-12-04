@@ -268,6 +268,10 @@ func (snap *Snapshot) batchObjectEntries(macs []repository.BlobReq, yield func(o
 	return true
 }
 
+func (snap *Snapshot) SourceViews() []*SourceView {
+	return slices.Clone(snap.sourceViews)
+}
+
 func (snap *Snapshot) Logger() *logging.Logger {
 	return snap.AppContext().GetLogger()
 }
