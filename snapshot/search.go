@@ -2,6 +2,9 @@ package snapshot
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"iter"
 	"path"
 	"regexp"
@@ -71,115 +74,56 @@ func (f *nameFilter) match(name string) bool {
 	return f.re != nil && f.re.MatchString(name)
 }
 
-func visitmimes(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *nameFilter) (iter.Seq2[*vfs.Entry, error], error) {
-	idx, err := snap.ContentTypeIdx()
+func (sv *SourceView) visitmimes(ctx context.Context, opts *SearchOpts, names *nameFilter, yield func(*vfs.Entry, error) bool) bool {
+	idx, err := sv.ContentTypeIdx()
 	if err != nil {
-		return nil, err
+		yield(nil, err)
+		return false
 	}
 	if idx == nil {
-		return nil, nil
+		return true
 	}
 
-	fsp, err := snap.Filesystem()
+	fsp, err := sv.Filesystem()
 	if err != nil {
-		return nil, err
+		yield(nil, err)
+		return false
 	}
 
-	return func(yield func(*vfs.Entry, error) bool) {
-		for _, mime := range opts.Mimes {
-			prefix := "/" + mime
-			if !strings.HasSuffix(prefix, "/") {
-				prefix += "/"
-			}
-
-			// XXX: to further optimize this routine we'd need a ScanGlob
-			// method.  Basically what we're trying to do here is to
-			// resolve globs like "application/*/prefix/*"
-			it, err := idx.ScanFrom(prefix)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-
-			for it.Next() {
-				if err := ctx.Err(); err != nil {
-					yield(nil, err)
-					return
-				}
-
-				p, mac := it.Current()
-
-				if !strings.HasPrefix(p, prefix) {
-					break
-				}
-
-				entry, err := fsp.ResolveEntry(mac)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-				entryPath := entry.Path()
-				if !strings.HasPrefix(entryPath, opts.Prefix) {
-					continue
-				}
-
-				if !names.match(path.Base(entryPath)) {
-					continue
-				}
-
-				if !yield(entry, nil) {
-					return
-				}
-			}
-			if err := it.Err(); err != nil {
-				yield(nil, err)
-			}
+	for _, mime := range opts.Mimes {
+		prefix := "/" + mime
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
 		}
-	}, nil
-}
 
-func visitfiles(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *nameFilter) (iter.Seq2[*vfs.Entry, error], error) {
-	if opts.Recursive && len(opts.Mimes) > 0 {
-		it, err := visitmimes(ctx, snap, opts, names)
-		if it != nil || err != nil {
-			return it, err
-		}
-		// fallback
-	}
-
-	fsc, err := snap.Filesystem()
-	if err != nil {
-		return nil, err
-	}
-
-	var it iter.Seq2[*vfs.Entry, error]
-	if opts.Recursive {
-		it = fsc.Files(opts.Prefix)
-	} else {
-		it, err = fsc.Children(opts.Prefix)
+		// XXX: to further optimize this routine we'd need a ScanGlob
+		// method.  Basically what we're trying to do here is to
+		// resolve globs like "application/*/prefix/*"
+		it, err := idx.ScanFrom(prefix)
 		if err != nil {
-			return nil, err
+			yield(nil, err)
+			return false
 		}
-	}
 
-	return func(yield func(*vfs.Entry, error) bool) {
-		for entry, err := range it {
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-
+		for it.Next() {
 			if err := ctx.Err(); err != nil {
 				yield(nil, err)
-				return
+				return false
 			}
 
+			p, mac := it.Current()
+
+			if !strings.HasPrefix(p, prefix) {
+				break
+			}
+
+			entry, err := fsp.ResolveEntry(mac)
+			if err != nil {
+				yield(nil, err)
+				return false
+			}
 			entryPath := entry.Path()
 			if !strings.HasPrefix(entryPath, opts.Prefix) {
-				continue
-			}
-
-			if !matchmime(opts.Mimes, entry.GetContentType()) {
 				continue
 			}
 
@@ -188,10 +132,110 @@ func visitfiles(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *na
 			}
 
 			if !yield(entry, nil) {
+				return false
+			}
+		}
+		if err := it.Err(); err != nil {
+			yield(nil, err)
+			return false
+		}
+	}
+	return true
+}
+
+func (sv *SourceView) visitfiles(ctx context.Context, opts *SearchOpts, names *nameFilter, yield func(*vfs.Entry, error) bool) bool {
+	if opts.Recursive && len(opts.Mimes) > 0 {
+		if _, ok := sv.ContentTypeIdxRoot(); ok {
+			return sv.visitmimes(ctx, opts, names, yield)
+		}
+	}
+
+	fsc, err := sv.Filesystem()
+	if err != nil {
+		yield(nil, err)
+		return false
+	}
+
+	var it iter.Seq2[*vfs.Entry, error]
+	if opts.Recursive {
+		it = fsc.Files(opts.Prefix)
+	} else {
+		it, err = fsc.Children(opts.Prefix)
+		if err != nil {
+			yield(nil, err)
+			return false
+		}
+	}
+
+	for entry, err := range it {
+		if err != nil {
+			yield(nil, err)
+			return false
+		}
+
+		if err := ctx.Err(); err != nil {
+			yield(nil, err)
+			return false
+		}
+
+		entryPath := entry.Path()
+		if !strings.HasPrefix(entryPath, opts.Prefix) {
+			continue
+		}
+
+		if !matchmime(opts.Mimes, entry.GetContentType()) {
+			continue
+		}
+
+		if !names.match(path.Base(entryPath)) {
+			continue
+		}
+
+		if !yield(entry, nil) {
+			return false
+		}
+	}
+	return true
+}
+
+func visitfiles(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *nameFilter) (iter.Seq2[*vfs.Entry, error], error) {
+	return func(yield func(*vfs.Entry, error) bool) {
+		isPrefixBased := len(opts.Prefix) > 0
+		prefixFoundInSource := false
+		for _, sv := range snap.sourceViews {
+			if len(opts.Prefix) > 0 {
+				hasPrefix, err := sv.hasPrefix(opts.Prefix)
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+				if !hasPrefix {
+					continue
+				}
+				prefixFoundInSource = true
+			}
+			if !sv.visitfiles(ctx, opts, names, yield) {
 				return
 			}
 		}
+		if !prefixFoundInSource && isPrefixBased {
+			yield(nil, fmt.Errorf("%s: %w", opts.Prefix, fs.ErrNotExist))
+		}
 	}, nil
+}
+
+// hasPrefix reports whether prefix exists in this source's filesystem.
+func (sv *SourceView) hasPrefix(prefix string) (bool, error) {
+	fsc, err := sv.Filesystem()
+	if err != nil {
+		return false, err
+	}
+	if _, err := fsc.GetEntry(prefix); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (snap *Snapshot) Search(ctx context.Context, opts *SearchOpts) (iter.Seq2[*vfs.Entry, error], error) {
