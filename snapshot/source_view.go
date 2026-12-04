@@ -6,6 +6,7 @@ import (
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
 	"github.com/PlakarKorp/kloset/resources"
+	"github.com/PlakarKorp/kloset/snapshot/header"
 	"github.com/PlakarKorp/kloset/snapshot/vfs"
 )
 
@@ -224,4 +225,12 @@ func (sv *SourceView) ListPackfiles(yield func(objects.MAC, error) bool) bool {
 		}
 	}
 	return true
+}
+
+func (sv *SourceView) Index() int {
+	return sv.sourceIndex
+}
+
+func (sv *SourceView) Header() header.Source {
+	return *sv.snapshot.Header.GetSource(sv.sourceIndex)
 }
