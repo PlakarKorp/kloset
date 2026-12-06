@@ -49,8 +49,8 @@ func (c *MaintenanceCache) HasPackfile(packfileMAC objects.MAC) bool {
 
 func (c *MaintenanceCache) GetPackfiles(snapshotID objects.MAC) iter.Seq[objects.MAC] {
 	return func(yield func(objects.MAC) bool) {
-		for p := range c.getObjects("__packfile__:") {
-			if !yield(objects.MAC(p)) {
+		for snap, p := range c.getObjectsWithMAC("__packfile__:") {
+			if snap == snapshotID && !yield(objects.MAC(p)) {
 				return
 			}
 		}

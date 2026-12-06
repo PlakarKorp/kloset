@@ -162,3 +162,21 @@ func TestSQLStatePutPackfileFirstWriterWins(t *testing.T) {
 	}
 	require.Equal(t, 1, n)
 }
+
+func TestMaintenanceGetPackfilesFiltersBySnapshot(t *testing.T) {
+	m := caching.NewManager(pebble.InMemoryConstructor())
+	defer m.Close()
+	c, err := m.Maintenance(uuid.New())
+	require.NoError(t, err)
+
+	snapA, snapB := objects.MAC{0xa}, objects.MAC{0xb}
+	packA, packB := objects.MAC{0x1}, objects.MAC{0x2}
+	require.NoError(t, c.PutPackfile(snapA, packA))
+	require.NoError(t, c.PutPackfile(snapB, packB))
+
+	var got []objects.MAC
+	for p := range c.GetPackfiles(snapA) {
+		got = append(got, p)
+	}
+	require.Equal(t, []objects.MAC{packA}, got)
+}
