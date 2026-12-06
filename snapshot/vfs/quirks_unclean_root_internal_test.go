@@ -295,9 +295,10 @@ func TestDirpackEntriesIterTruncated(t *testing.T) {
 	second := encodeDirpackEntry(t, fileIn("/data", "b"))
 
 	cuts := map[string]int{
-		"mid size": 3,                // type byte and half the size
-		"mid body": 5 + 2,            // header and a couple of body bytes
-		"mid mac":  len(second) - 10, // body complete, MAC cut short
+		"mid size":  3,                // type byte and half the size
+		"mid body":  5 + 2,            // header and a couple of body bytes
+		"mid mac":   len(second) - 10, // body complete, MAC cut short
+		"type only": 1,                // lone type byte
 	}
 	for name, cut := range cuts {
 		t.Run(name, func(t *testing.T) {
