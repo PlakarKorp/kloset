@@ -57,6 +57,7 @@ func New(dir string, deletedOnClose bool) (caching.Cache, error) {
 	}
 	if dir == "" {
 		dir = "in-memory"
+		deletedOnClose = false
 		opts.FS = vfs.NewMem()
 	}
 	db, err := pebble.Open(dir, &opts)

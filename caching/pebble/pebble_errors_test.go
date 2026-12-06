@@ -109,3 +109,19 @@ func TestReopenKeepsData(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("v"), got)
 }
+
+// An in-memory cache has nothing on disk: closing it with deleteOnClose must
+// not remove anything from the filesystem.
+func TestInMemoryDeleteOnCloseLeavesFilesystemAlone(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	victim := filepath.Join(cwd, "in-memory")
+	require.NoError(t, os.Mkdir(victim, 0700))
+
+	c, err := New("", true)
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	_, err = os.Stat(victim)
+	require.NoError(t, err)
+}
