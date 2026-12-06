@@ -671,6 +671,23 @@ func TestLegacyListObjectsOfType(t *testing.T) {
 		}
 	})
 
+	t.Run("corrupted delta yields only its error", func(t *testing.T) {
+		ls, cache := newLegacy(t)
+		require.NoError(t, cache.PutDelta(resources.RT_OBJECT, objects.MAC{0x03}, objects.MAC{0x30}, []byte{0xFF}))
+		// A packfile whose MAC is the zero value makes the fallthrough visible.
+		require.NoError(t, ls.PutPackfile(objects.MAC{0x99}, objects.NilMac))
+
+		var items, errs int
+		for _, err := range ls.ListObjectsOfType(resources.RT_OBJECT) {
+			if err != nil {
+				errs++
+			} else {
+				items++
+			}
+		}
+		require.Equal(t, 1, errs)
+		require.Equal(t, 0, items)
+	})
 }
 
 func TestLegacyListIteratorsCorruptAndBreak(t *testing.T) {

@@ -633,6 +633,7 @@ func (ls *LegacyState) ListObjectsOfType(Type resources.Type) iter.Seq2[DeltaEnt
 				if !yield(DeltaEntry{}, err) {
 					return
 				}
+				continue
 			}
 
 			ok, err := ls.cache.HasPackfile(de.Location.Packfile)
