@@ -502,6 +502,7 @@ func (s *ScanLog) ListPathMACsFrom(kind PathMACKind, prefix string) iter.Seq2[*P
 				return
 			}
 			if len(stored) != 32 {
+				yield(nil, fmt.Errorf("invalid MAC for path: %s", p))
 				return
 			}
 			if !yield(&PathMACEntry{Path: p, MAC: objects.MAC(stored[:])}, nil) {
