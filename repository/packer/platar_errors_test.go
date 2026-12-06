@@ -200,3 +200,23 @@ func TestPlatarPackerWritesAllBlobs(t *testing.T) {
 	}
 	require.Empty(t, blobs)
 }
+
+// When the packfile cannot be stored, the failure must be reported and Wait
+// must still return.
+func TestPlatarPackerFlushFailure(t *testing.T) {
+	ctx := newLoggingKContext(t)
+	flusher := func(pw *packer.PackWriter) error {
+		return errInjected
+	}
+	mgr, err := packer.NewPlatarPackerManager(ctx, storage.NewConfiguration(), identityEncoder, sha256Factory, flusher)
+	require.NoError(t, err)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- mgr.Run() }()
+
+	// The Put itself may or may not be refused depending on timing.
+	_ = mgr.Put(0, resources.RT_CHUNK, objects.MAC{0x01}, []byte("data"), false)
+
+	waitTimeout(t, "Wait", mgr.Wait)
+	require.Error(t, <-runErr)
+}
