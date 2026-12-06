@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"hash"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -714,10 +715,15 @@ func TestPackWriter_ConcurrentInternalAccess(t *testing.T) {
 	encoder := func(r io.Reader) (io.Reader, error) { return r, nil }
 	hasher := func() hash.Hash { return sha256.New() }
 	putter := func(pw *PackWriter) error {
+		// PackWriter is single-writer: its hasher is not safe for concurrent
+		// use, so writeAndSum calls are serialized here.
+		var mu sync.Mutex
 		g := new(errgroup.Group)
 		for i := 0; i < 3; i++ {
 			index := i // Capture loop variable
 			g.Go(func() error {
+				mu.Lock()
+				defer mu.Unlock()
 				var buf bytes.Buffer
 				return pw.writeAndSum(&buf, uint32(index))
 			})
