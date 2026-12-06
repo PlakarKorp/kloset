@@ -492,6 +492,81 @@ func TestNewConfigurationFromWrappedBytes(t *testing.T) {
 	*/
 }
 
+func TestNewConfigurationSizeBound(t *testing.T) {
+	const bound = 64 << 10
+
+	sized := func(size int) []byte {
+		cfg := storage.NewConfiguration()
+		cfg.Encryption.Canary = make([]byte, 256)
+		data, err := cfg.ToBytes()
+		require.NoError(t, err)
+
+		cfg.Encryption.Canary = make([]byte, 256+size-len(data))
+		data, err = cfg.ToBytes()
+		require.NoError(t, err)
+		require.Len(t, data, size)
+		return data
+	}
+
+	// {"x": [[[...nil...]]]}: msgpack skips the value of an unknown key recursively
+	nested := func(depth int) []byte {
+		payload := []byte{0x81, 0xa1, 'x'}
+		payload = append(payload, bytes.Repeat([]byte{0x91}, depth)...)
+		return append(payload, 0xc0)
+	}
+
+	decoders := []struct {
+		name   string
+		decode func(t *testing.T, payload []byte) (*storage.Configuration, error)
+	}{
+		{"FromBytes", func(t *testing.T, payload []byte) (*storage.Configuration, error) {
+			return storage.NewConfigurationFromBytes(versioning.Version(1), payload)
+		}},
+		{"FromWrappedBytes", func(t *testing.T, payload []byte) (*storage.Configuration, error) {
+			wrappedReader, err := storage.Serialize(
+				hashing.GetHasher(storage.DEFAULT_HASHING_ALGORITHM),
+				resources.RT_CONFIG,
+				versioning.Version(1),
+				bytes.NewReader(payload),
+			)
+			require.NoError(t, err)
+
+			wrappedData, err := io.ReadAll(wrappedReader)
+			require.NoError(t, err)
+
+			return storage.NewConfigurationFromWrappedBytes(wrappedData)
+		}},
+	}
+
+	payloads := []struct {
+		name     string
+		payload  []byte
+		tooLarge bool
+	}{
+		{"AtTheBound", sized(bound), false},
+		{"OverTheBound", sized(bound + 1), true},
+		{"OverTheBound_DeeplyNested", nested(8 << 20), true},
+	}
+
+	for _, decoder := range decoders {
+		for _, tc := range payloads {
+			t.Run(decoder.name+"/"+tc.name, func(t *testing.T) {
+				decoded, err := decoder.decode(t, tc.payload)
+				if tc.tooLarge {
+					require.ErrorIs(t, err, storage.ErrConfigurationTooLarge)
+					require.Nil(t, decoded)
+					return
+				}
+				require.NoError(t, err)
+
+				reencoded, err := decoded.ToBytes()
+				require.NoError(t, err)
+				require.True(t, bytes.Equal(tc.payload, reencoded), "decoded configuration differs from its input")
+			})
+		}
+	}
+}
+
 func TestRegister(t *testing.T) {
 	backendFn := func(
 		ctx context.Context,

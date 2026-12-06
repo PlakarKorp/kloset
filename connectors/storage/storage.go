@@ -51,6 +51,10 @@ var ErrNotReadable = fmt.Errorf("storage is not readable")
 var ErrInvalidLocation = fmt.Errorf("invalid location")
 var ErrInvalidMagic = fmt.Errorf("invalid magic")
 var ErrInvalidVersion = fmt.Errorf("invalid version")
+var ErrConfigurationTooLarge = fmt.Errorf("configuration too large")
+
+// A configuration is under 1 KiB and is decoded before it is authenticated.
+const maxConfigurationSize = 64 << 10
 
 type (
 	Mode            = integration.Mode
@@ -103,6 +107,10 @@ func NewConfiguration() *Configuration {
 }
 
 func NewConfigurationFromBytes(version versioning.Version, data []byte) (*Configuration, error) {
+	if len(data) > maxConfigurationSize {
+		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrConfigurationTooLarge, len(data), maxConfigurationSize)
+	}
+
 	var configuration Configuration
 	err := msgpack.Unmarshal(data, &configuration)
 	if err != nil {
@@ -126,6 +134,10 @@ func NewConfigurationFromWrappedBytes(data []byte) (*Configuration, error) {
 
 	data = data[:len(data)-int(STORAGE_FOOTER_SIZE)]
 	data = data[STORAGE_HEADER_SIZE:]
+
+	if len(data) > maxConfigurationSize {
+		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrConfigurationTooLarge, len(data), maxConfigurationSize)
+	}
 
 	err := msgpack.Unmarshal(data, &configuration)
 	if err != nil {
