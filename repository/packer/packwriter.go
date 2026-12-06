@@ -156,11 +156,12 @@ func (pwr *PackWriter) serializeIndex() error {
 	}
 
 	done := make(chan struct{})
+	var copyErr error
 	go func() {
 		defer func() { close(done) }()
-		_, err := io.Copy(pwr.writer, encoder)
-		if err != nil {
-			pw.CloseWithError(err)
+		_, copyErr = io.Copy(pwr.writer, encoder)
+		if copyErr != nil {
+			pw.CloseWithError(copyErr)
 		}
 	}()
 
@@ -202,7 +203,7 @@ func (pwr *PackWriter) serializeIndex() error {
 	}
 	<-done
 
-	return nil
+	return copyErr
 }
 
 func (pwr *PackWriter) serializeFooter() error {
