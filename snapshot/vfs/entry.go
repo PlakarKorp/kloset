@@ -363,7 +363,7 @@ func dirpackEntriesIter(prefix string, rd io.Reader) iter.Seq2[*Entry, error] {
 			}
 
 			// a dirpack lists one directory: every record is a direct child.
-			if entry.ParentPath != prefix && prefix == "/" && isParentPathWindowsBug(entry.ParentPath) {
+			if entry.ParentPath != prefix && !(prefix == "/" && isParentPathWindowsBug(entry.ParentPath)) {
 				yield(nil, fmt.Errorf("%w: entry %q claims parent %q in dirpack for %q",
 					ErrMalformedEntry, entry.FileInfo.Lname, entry.ParentPath, prefix))
 				return
