@@ -654,3 +654,20 @@ func TestSummaryFromBytesErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, fsum, back)
 }
+
+// fs.ReadDirFile: with n <= 0, reaching the end of the directory is a success
+// and yields a nil error, even when there is nothing (left) to return.
+func TestVdirReadDirAllAtEnd(t *testing.T) {
+	_, _, fsc := treeFilesystem(t)
+
+	entries, err := openDir(t, fsc, "/empty").ReadDir(-1)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	d := openDir(t, fsc, "/dir")
+	_, err = d.ReadDir(-1)
+	require.NoError(t, err)
+	entries, err = d.ReadDir(-1)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}

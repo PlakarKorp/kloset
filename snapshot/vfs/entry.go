@@ -567,7 +567,7 @@ func (vf *vdir) ReadDir(n int) (entries []fs.DirEntry, err error) {
 		}
 	}
 
-	if len(entries) == 0 {
+	if len(entries) == 0 && n > 0 {
 		err = io.EOF
 	}
 	if e := vf.iter.Err(); e != nil {
