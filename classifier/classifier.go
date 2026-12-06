@@ -141,7 +141,7 @@ func (p *Processor) Directory(dirEntry *vfs.Entry) []Classification {
 func (p *Processor) Write(buf []byte) {
 	for _, backend := range p.backends {
 		// if this backend has already returned false, don't call it again
-		if _, done := p.writeDone[backend.Name()]; done {
+		if _, done := p.writeDone[backend.Name()]; !done {
 			ok := backend.Write(buf)
 			if !ok {
 				// if the backend returns false, don't call it again
