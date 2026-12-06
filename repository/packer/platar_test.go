@@ -231,9 +231,9 @@ func TestPlatarPackerManager_RunAndWait(t *testing.T) {
 		require.NoError(t, err)
 
 		// Start the manager in a goroutine
-		var runErr error
+		runErrCh := make(chan error, 1)
 		go func() {
-			runErr = mgr.Run()
+			runErrCh <- mgr.Run()
 		}()
 
 		// Add some data to process
@@ -246,7 +246,7 @@ func TestPlatarPackerManager_RunAndWait(t *testing.T) {
 		mgr.Wait()
 
 		// Check that Run completed without error
-		if runErr != nil {
+		if runErr := <-runErrCh; runErr != nil {
 			t.Logf("Run completed with error: %v", runErr)
 		}
 
@@ -262,16 +262,16 @@ func TestPlatarPackerManager_RunAndWait(t *testing.T) {
 		require.NoError(t, err)
 
 		// Start the manager in a goroutine
-		var runErr error
+		runErrCh := make(chan error, 1)
 		go func() {
-			runErr = mgr.Run()
+			runErrCh <- mgr.Run()
 		}()
 
 		// Wait for completion without adding any data
 		mgr.Wait()
 
 		// Check that Run completed without error
-		if runErr != nil {
+		if runErr := <-runErrCh; runErr != nil {
 			t.Logf("Run completed with error: %v", runErr)
 		}
 	})
@@ -281,9 +281,9 @@ func TestPlatarPackerManager_RunAndWait(t *testing.T) {
 		require.NoError(t, err)
 
 		// Start the manager in a goroutine
-		var runErr error
+		runErrCh := make(chan error, 1)
 		go func() {
-			runErr = mgr.Run()
+			runErrCh <- mgr.Run()
 		}()
 
 		// Add multiple blobs
@@ -298,7 +298,7 @@ func TestPlatarPackerManager_RunAndWait(t *testing.T) {
 		mgr.Wait()
 
 		// Check that Run completed without error
-		if runErr != nil {
+		if runErr := <-runErrCh; runErr != nil {
 			t.Logf("Run completed with error: %v", runErr)
 		}
 
