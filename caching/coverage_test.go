@@ -180,3 +180,19 @@ func TestMaintenanceGetPackfilesFiltersBySnapshot(t *testing.T) {
 	}
 	require.Equal(t, []objects.MAC{packA}, got)
 }
+
+func TestMaintenanceDeletePackfilesKeepsSnapshotMarker(t *testing.T) {
+	m := caching.NewManager(pebble.InMemoryConstructor())
+	defer m.Close()
+	c, err := m.Maintenance(uuid.New())
+	require.NoError(t, err)
+
+	snap := objects.MAC{0xa}
+	require.NoError(t, c.PutSnapshot(snap, nil))
+	require.NoError(t, c.PutPackfile(snap, objects.MAC{0x1}))
+
+	require.NoError(t, c.DeleletePackfiles(snap))
+	ok, err := c.HasSnapshot(snap)
+	require.NoError(t, err)
+	require.True(t, ok)
+}
