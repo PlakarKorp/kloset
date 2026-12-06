@@ -287,8 +287,8 @@ func readDirPackHdr(rd io.Reader) (typ uint8, siz uint32, err error) {
 	if err = binary.Read(rd, endian, &typ); err != nil {
 		return
 	}
-	if err = binary.Read(rd, endian, &siz); err != nil {
-		return
+	if err = binary.Read(rd, endian, &siz); err == io.EOF {
+		err = io.ErrUnexpectedEOF
 	}
 	return
 }
