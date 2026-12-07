@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
@@ -52,26 +53,33 @@ func swapChunks(t *testing.T, repo *repository.Repository) []*objects.Object {
 	require.Equal(t, locs[0].Packfile, locs[1].Packfile)
 	require.Equal(t, locs[0].Length, locs[1].Length)
 
+	rewritePackfile(t, repo, locs[0].Packfile, func(raw []byte) []byte {
+		a := raw[uint64(storage.STORAGE_HEADER_SIZE)+locs[0].Offset:][:locs[0].Length]
+		b := raw[uint64(storage.STORAGE_HEADER_SIZE)+locs[1].Offset:][:locs[1].Length]
+		tmp := make([]byte, len(a))
+		copy(tmp, a)
+		copy(a, b)
+		copy(b, tmp)
+		return raw
+	})
+
+	return objs
+}
+
+func rewritePackfile(t *testing.T, repo *repository.Repository, packfile objects.MAC, edit func(raw []byte) []byte) {
+	t.Helper()
+
 	ctx := context.Background()
 	store := repo.Store()
-	rd, err := store.Get(ctx, storage.StorageResourcePackfile, 0, locs[0].Packfile, nil)
+	rd, err := store.Get(ctx, storage.StorageResourcePackfile, 0, packfile, nil)
 	require.NoError(t, err)
 	raw, err := io.ReadAll(rd)
 	require.NoError(t, err)
 	require.NoError(t, rd.Close())
 
-	a := raw[uint64(storage.STORAGE_HEADER_SIZE)+locs[0].Offset:][:locs[0].Length]
-	b := raw[uint64(storage.STORAGE_HEADER_SIZE)+locs[1].Offset:][:locs[1].Length]
-	tmp := make([]byte, len(a))
-	copy(tmp, a)
-	copy(a, b)
-	copy(b, tmp)
-
-	require.NoError(t, store.Delete(ctx, storage.StorageResourcePackfile, 0, locs[0].Packfile))
-	_, err = store.Put(ctx, storage.StorageResourcePackfile, 0, locs[0].Packfile, bytes.NewReader(raw))
+	require.NoError(t, store.Delete(ctx, storage.StorageResourcePackfile, 0, packfile))
+	_, err = store.Put(ctx, storage.StorageResourcePackfile, 0, packfile, bytes.NewReader(edit(raw)))
 	require.NoError(t, err)
-
-	return objs
 }
 
 func TestGetBlobRejectsSwappedChunks(t *testing.T) {
@@ -118,4 +126,100 @@ func TestGetBlobSnapshotHeaderNotVerified(t *testing.T) {
 
 	_, err := repo.GetBlobBytes(resources.RT_SNAPSHOT, snap.Header.Identifier)
 	require.NoError(t, err)
+}
+
+func requireShortRead(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, repository.ErrShortRead)
+	require.NotErrorIs(t, err, io.EOF)
+	require.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestBlobReadsReportCutPackfile(t *testing.T) {
+	tests := []struct {
+		name string
+		left func(state.Location) uint64
+	}{
+		{"before the blob", func(state.Location) uint64 {
+			return uint64(storage.STORAGE_HEADER_SIZE)
+		}},
+		{"through the blob", func(loc state.Location) uint64 {
+			return uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset + uint64(loc.Length)/2
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := ptesting.GenerateRepository(t, nil, nil, nil)
+			snap := ptesting.GenerateSnapshot(t, repo, []ptesting.MockFile{
+				ptesting.NewMockDir("/"),
+				ptesting.NewMockFile("/a.txt", 0644, strings.Repeat("A", 4096)),
+			})
+			require.NotNil(t, snap)
+
+			fs, err := snap.Filesystem()
+			require.NoError(t, err)
+			entry, err := fs.GetEntry("/a.txt")
+			require.NoError(t, err)
+			obj := entry.ResolvedObject
+			require.NotNil(t, obj)
+			require.Len(t, obj.Chunks, 1)
+			mac := obj.Chunks[0].ContentMAC
+
+			var loc state.Location
+			for de, err := range repo.ListBlobs(resources.RT_CHUNK) {
+				require.NoError(t, err)
+				if de.Blob == mac {
+					loc = de.Location
+				}
+			}
+			require.NotZero(t, loc.Length)
+
+			rewritePackfile(t, repo, loc.Packfile, func(raw []byte) []byte {
+				return raw[:tc.left(loc)]
+			})
+
+			_, err = repo.GetPackfileRange(loc)
+			requireShortRead(t, err)
+
+			_, err = repo.GetPackfileBlob(loc)
+			requireShortRead(t, err)
+
+			_, err = repo.GetBlob(resources.RT_CHUNK, mac)
+			requireShortRead(t, err)
+
+			_, err = repo.GetBlobBytes(resources.RT_CHUNK, mac)
+			requireShortRead(t, err)
+
+			count := 0
+			for data, err := range repo.GetObjectContent(obj, 0, 1<<20) {
+				requireShortRead(t, err)
+				require.Nil(t, data)
+				count++
+				break
+			}
+			require.Equal(t, 1, count)
+
+			count = 0
+			reqs := []repository.BlobReq{{Type: resources.RT_CHUNK, MAC: mac}}
+			for res, err := range repo.GetBlobs(context.Background(), reqs, nil) {
+				requireShortRead(t, err)
+				require.Nil(t, res.Data)
+				count++
+			}
+			require.Equal(t, 1, count)
+		})
+	}
+}
+
+func TestGetPackfileRangeKeepsReadError(t *testing.T) {
+	repo, store := newHookRepository(t)
+	store.get = func(res storage.StorageResource, mac objects.MAC) (io.ReadCloser, error, bool) {
+		rd := io.MultiReader(strings.NewReader("x"), iotest.ErrReader(errInjected))
+		return io.NopCloser(rd), nil, res == storage.StorageResourcePackfile
+	}
+
+	_, err := repo.GetPackfileRange(state.Location{Length: 16})
+	require.ErrorIs(t, err, errInjected)
+	require.NotErrorIs(t, err, repository.ErrShortRead)
 }

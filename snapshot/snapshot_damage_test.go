@@ -592,6 +592,185 @@ func TestLogicalSizeSkipsUnloadable(t *testing.T) {
 	require.Equal(t, int64(keep.Header.GetSource(0).Summary.Below.Size+keep.Header.GetSource(0).Summary.Directory.Size), size)
 }
 
+func covCutPackfile(t *testing.T, repo *repository.Repository, rtype resources.Type, mac objects.MAC, left func(state.Location) uint64) {
+	t.Helper()
+
+	var loc state.Location
+	for de, err := range repo.ListBlobs(rtype) {
+		require.NoError(t, err)
+		if de.Blob == mac {
+			loc = de.Location
+		}
+	}
+	require.NotZero(t, loc.Length)
+
+	store := repo.Store()
+	rd, err := store.Get(t.Context(), storage.StorageResourcePackfile, 0, loc.Packfile, nil)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(rd)
+	require.NoError(t, err)
+	require.NoError(t, rd.Close())
+
+	require.NoError(t, repo.DeletePackfile(loc.Packfile))
+	_, err = store.Put(t.Context(), storage.StorageResourcePackfile, 0, loc.Packfile, bytes.NewReader(raw[:left(loc)]))
+	require.NoError(t, err)
+}
+
+func covCutBefore(state.Location) uint64 {
+	return uint64(storage.STORAGE_HEADER_SIZE)
+}
+
+func covCutThrough(loc state.Location) uint64 {
+	return uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset + uint64(loc.Length)/2
+}
+
+func covRequireShortRead(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, repository.ErrShortRead)
+	require.NotErrorIs(t, err, io.EOF)
+	require.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func covSynchronize(t *testing.T, src *snapshot.Snapshot) (*repository.Repository, error) {
+	t.Helper()
+
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	dst, err := snapshot.Create(repo, repository.DefaultType, "", src.Header.Identifier,
+		&snapshot.BuilderOptions{Name: "sync", NoCheckpoint: true})
+	require.NoError(t, err)
+
+	err = src.Synchronize(dst)
+	require.NoError(t, dst.Close())
+	require.NoError(t, repo.RebuildState())
+	return repo, err
+}
+
+func TestCutPackfileIsNotAnEndOfStream(t *testing.T) {
+	t.Parallel()
+
+	cuts := []struct {
+		name string
+		left func(state.Location) uint64
+	}{
+		{"before the blob", covCutBefore},
+		{"through the blob", covCutThrough},
+	}
+	for _, cut := range cuts {
+		t.Run("file content/"+cut.name, func(t *testing.T) {
+			repo, snap := covDamageSnapshot(t)
+			_, obj := covEntry(t, snap, "/d2/f.txt")
+			require.Len(t, obj.Chunks, 1)
+			covCutPackfile(t, repo, resources.RT_CHUNK, obj.Chunks[0].ContentMAC, cut.left)
+
+			fs, err := reload(t, repo, snap).Filesystem()
+			require.NoError(t, err)
+			f, err := fs.Open("/d2/f.txt")
+			require.NoError(t, err)
+			defer f.Close()
+
+			n, err := f.(io.ReaderAt).ReadAt(make([]byte, 4), 0)
+			covRequireShortRead(t, err)
+			require.Zero(t, n)
+
+			data, err := io.ReadAll(f)
+			covRequireShortRead(t, err)
+			require.Empty(t, data)
+		})
+	}
+
+	t.Run("xattr content", func(t *testing.T) {
+		repo, snap := covDamageSnapshot(t)
+		fs, err := snap.Filesystem()
+		require.NoError(t, err)
+		_, _, xattrs := fs.BTrees()
+		it, err := xattrs.ScanFrom("/d0/f.txt")
+		require.NoError(t, err)
+		require.True(t, it.Next())
+		_, mac := it.Current()
+		xattr, err := fs.ResolveXattr(mac)
+		require.NoError(t, err)
+		require.Len(t, xattr.ResolvedObject.Chunks, 1)
+		covCutPackfile(t, repo, resources.RT_CHUNK, xattr.ResolvedObject.Chunks[0].ContentMAC, covCutBefore)
+
+		fs, err = reload(t, repo, snap).Filesystem()
+		require.NoError(t, err)
+		e, err := fs.GetEntry("/d0/f.txt")
+		require.NoError(t, err)
+		rd, err := e.Xattr(fs, "user.k")
+		require.NoError(t, err)
+
+		data, err := io.ReadAll(rd)
+		covRequireShortRead(t, err)
+		require.Empty(t, data)
+	})
+
+	t.Run("file object", func(t *testing.T) {
+		repo, snap := covDamageSnapshot(t)
+		objMAC, _ := covEntry(t, snap, "/d2/f.txt")
+		covCutPackfile(t, repo, resources.RT_OBJECT, objMAC, covCutBefore)
+
+		// Synchronize counts the failed paths, it does not wrap their errors
+		dst, err := covSynchronize(t, reload(t, repo, snap))
+		require.Error(t, err)
+		_, err = snapshot.Load(dst, snap.Header.Identifier)
+		require.ErrorIs(t, err, snapshot.ErrNotFound)
+	})
+
+	t.Run("directory listing", func(t *testing.T) {
+		repo, snap := covDamageSnapshot(t)
+		dirpack, err := snap.DirPack()
+		require.NoError(t, err)
+		objMAC, found, err := dirpack.Find("/d2")
+		require.NoError(t, err)
+		require.True(t, found)
+		obj, err := snap.LookupObject(objMAC)
+		require.NoError(t, err)
+		require.Len(t, obj.Chunks, 1)
+		covCutPackfile(t, repo, resources.RT_CHUNK, obj.Chunks[0].ContentMAC, covCutBefore)
+
+		snap = reload(t, repo, snap)
+		fs, err := snap.Filesystem()
+		require.NoError(t, err)
+		_, err = fs.ReadDir("/d2")
+		covRequireShortRead(t, err)
+
+		for _, fast := range []bool{false, true} {
+			covRequireShortRead(t, covLoad(t, repo, snap.Header.Identifier).Check("/", &snapshot.CheckOptions{FastCheck: fast}))
+		}
+
+		dst, err := covSynchronize(t, snap)
+		covRequireShortRead(t, err)
+		_, err = snapshot.Load(dst, snap.Header.Identifier)
+		require.ErrorIs(t, err, snapshot.ErrNotFound)
+	})
+}
+
+// Control for TestCutPackfileIsNotAnEndOfStream.
+func TestIntactSnapshotChecksAndSynchronizes(t *testing.T) {
+	t.Parallel()
+	repo, snap := covDamageSnapshot(t)
+
+	for _, fast := range []bool{false, true} {
+		require.NoError(t, covLoad(t, repo, snap.Header.Identifier).Check("/", &snapshot.CheckOptions{FastCheck: fast}))
+	}
+
+	dst, err := covSynchronize(t, snap)
+	require.NoError(t, err)
+
+	copied := covLoad(t, dst, snap.Header.Identifier)
+	require.NoError(t, copied.Check("/", &snapshot.CheckOptions{}))
+	fs, err := copied.Filesystem()
+	require.NoError(t, err)
+	for i := range 5 {
+		f, err := fs.Open(fmt.Sprintf("/d%d/f.txt", i))
+		require.NoError(t, err)
+		data, err := io.ReadAll(f)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		require.Equal(t, fmt.Sprintf("text file number %d", i), string(data))
+	}
+}
+
 // An export that cannot reach part of the tree must make it known: either by
 // failing or by reporting the paths it could not restore.
 func TestExportReportsUnreachableSubtree(t *testing.T) {
