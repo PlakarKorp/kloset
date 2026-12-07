@@ -109,3 +109,9 @@ func TestWriteBlobWriterFails(t *testing.T) {
 		t.Fatal("failed blob was indexed")
 	}
 }
+
+func TestSerializeIndexLastWriteFails(t *testing.T) {
+	// The writer accepts everything but the final field of the last record.
+	pw := newBarePackWriter(t, &failAfterWriter{limit: 3*BLOB_RECORD_SIZE - 1}, 3)
+	require.Error(t, pw.serializeIndex())
+}

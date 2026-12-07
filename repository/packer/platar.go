@@ -107,18 +107,20 @@ func (mgr *platarPackerManager) Run() error {
 	if err := workerGroup.Wait(); err != nil {
 		mgr.appCtx.GetLogger().Error("Worker group error: %s", err)
 		cancel() // Propagate cancellation.
+		mgr.appCtx.Cancel(err)
 	}
 
 	err := pfile.Finalize()
-	if err != nil {
-		return fmt.Errorf("failed to write packfile: %w", err)
-	}
 
 	// Signal completion.
 	mgr.packerChanDone <- struct{}{}
 	close(mgr.packerChanDone)
 
 	mgr.packingCache.Close()
+
+	if err != nil {
+		return fmt.Errorf("failed to write packfile: %w", err)
+	}
 
 	return nil
 }

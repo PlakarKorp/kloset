@@ -2,12 +2,14 @@ package packer_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,4 +201,60 @@ func TestPlatarPackerWritesAllBlobs(t *testing.T) {
 		delete(blobs, r.MAC)
 	}
 	require.Empty(t, blobs)
+}
+
+// When the packfile cannot be stored, the failure must be reported and Wait
+// must still return.
+func TestPlatarPackerFlushFailure(t *testing.T) {
+	ctx := newLoggingKContext(t)
+	flusher := func(pw *packer.PackWriter) error {
+		return errInjected
+	}
+	mgr, err := packer.NewPlatarPackerManager(ctx, storage.NewConfiguration(), identityEncoder, sha256Factory, flusher)
+	require.NoError(t, err)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- mgr.Run() }()
+
+	// The Put itself may or may not be refused depending on timing.
+	_ = mgr.Put(0, resources.RT_CHUNK, objects.MAC{0x01}, []byte("data"), false)
+
+	waitTimeout(t, "Wait", mgr.Wait)
+	require.Error(t, <-runErr)
+}
+
+// A blob that cannot be written after Put accepted it must not be silently
+// dropped: like the seq packer, the failure has to reach the caller, through
+// Run's result or the application context.
+func TestPlatarPackerBlobWriteFailure(t *testing.T) {
+	ctx := newLoggingKContext(t)
+	var mu sync.Mutex
+	calls := 0
+	encoder := func(r io.Reader) (io.Reader, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return nil, errInjected
+		}
+		return r, nil
+	}
+	flusher := func(pw *packer.PackWriter) error {
+		_, err := io.ReadAll(pw.Reader)
+		return err
+	}
+	mgr, err := packer.NewPlatarPackerManager(ctx, storage.NewConfiguration(), encoder, sha256Factory, flusher)
+	require.NoError(t, err)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- mgr.Run() }()
+
+	require.NoError(t, mgr.Put(0, resources.RT_CHUNK, objects.MAC{0x01}, []byte("data"), false))
+	waitTimeout(t, "Wait", mgr.Wait)
+
+	err = <-runErr
+	if err == nil {
+		err = context.Cause(ctx)
+	}
+	require.ErrorIs(t, err, errInjected)
 }
