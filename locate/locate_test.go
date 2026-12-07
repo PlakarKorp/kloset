@@ -379,13 +379,13 @@ func TestLocateOptionsEmpty(t *testing.T) {
 		require.False(t, lo.Empty())
 	})
 
-	t.Run("ReturnsTrueWhenOnlyIgnoreTagsAreConfigured", func(t *testing.T) {
+	t.Run("ReturnsFalseWhenOnlyIgnoreTagsAreConfigured", func(t *testing.T) {
 		lo := &loc.LocateOptions{
 			Filters: loc.LocateFilters{
 				IgnoreTags: []string{"temporary"},
 			},
 		}
-		require.True(t, lo.Empty())
+		require.False(t, lo.Empty())
 	})
 
 	t.Run("ReturnsFalseWhenIgnoredAndSupportedFiltersAreCombined", func(t *testing.T) {
