@@ -214,3 +214,9 @@ func TestBackupCancelled(t *testing.T) {
 	require.Empty(t, builder.Header.Sources)
 	require.NoError(t, builder.Close())
 }
+
+// Same, with records still being processed when the importer fails: the
+// workers must be done before the source context is released.
+func TestBackupImporterFailureInFlight(t *testing.T) {
+	covBackupImporterFailure(t, covFailingImporter{withRecords: true})
+}

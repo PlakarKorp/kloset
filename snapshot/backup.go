@@ -352,6 +352,7 @@ func (snap *Builder) importSource(imp importer.Importer, sourceCtx *sourceContex
 		}
 	}
 	if importerErr != nil {
+		<-errch
 		return nil, importerErr
 	}
 
