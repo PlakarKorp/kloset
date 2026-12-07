@@ -23,7 +23,10 @@ func Match(repo *repository.Repository, opts *LocateOptions) ([]objects.MAC, map
 
 	now := time.Now().UTC()
 
-	items := buildPolicyItems(repo)
+	items, err := buildPolicyItems(repo)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// Run policy: this applies retention (windows + caps) and produces reasons.
 	matches, reasons := opts.Match(items, now)
@@ -42,7 +45,10 @@ func LocateSnapshotIDs(repo *repository.Repository, opts *LocateOptions) ([]obje
 	}
 
 	// Build items from repo (concurrently)
-	items := buildPolicyItems(repo)
+	items, err := buildPolicyItems(repo)
+	if err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UTC()
 
@@ -63,12 +69,13 @@ func LocateSnapshotIDs(repo *repository.Repository, opts *LocateOptions) ([]obje
 	return out, nil
 }
 
-func buildPolicyItems(repo *repository.Repository) []Item {
+func buildPolicyItems(repo *repository.Repository) ([]Item, error) {
 	var (
 		mu       sync.Mutex
 		items    = make([]Item, 0, 256)
 		hexToMAC = make(map[string]objects.MAC, 256)
 		wg       sync.WaitGroup
+		loadErr  error
 		sem      = make(chan struct{}, max(1, repo.AppContext().MaxConcurrency))
 	)
 
@@ -86,6 +93,11 @@ func buildPolicyItems(repo *repository.Repository) []Item {
 
 			snap, err := snapshot.Load(repo, id)
 			if err != nil {
+				mu.Lock()
+				if loadErr == nil {
+					loadErr = fmt.Errorf("failed to load snapshot %x: %w", id[:4], err)
+				}
+				mu.Unlock()
 				return
 			}
 			defer snap.Close()
@@ -127,7 +139,7 @@ func buildPolicyItems(repo *repository.Repository) []Item {
 		}()
 	}
 	wg.Wait()
-	return items
+	return items, loadErr
 }
 
 func ParseSnapshotPath(snapshotPath string) (string, string) {
