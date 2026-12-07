@@ -314,6 +314,14 @@ func TestLocateOptionsEmpty(t *testing.T) {
 				apply: loc.WithJob("nightly"),
 			},
 			{
+				name:  "Dataset",
+				apply: loc.WithDataset("customers"),
+			},
+			{
+				name:  "GroupBy",
+				apply: loc.WithGroupBy(loc.GroupByName),
+			},
+			{
 				name:  "Before",
 				apply: loc.WithBefore(time.Date(2025, time.August, 28, 12, 34, 56, 0, time.UTC)),
 			},
@@ -347,6 +355,10 @@ func TestLocateOptionsEmpty(t *testing.T) {
 				apply: loc.WithTag("important"),
 			},
 			{
+				name:  "IgnoreTags",
+				apply: loc.WithIgnoreTag("temporary"),
+			},
+			{
 				name:  "IDs",
 				apply: loc.WithID("abc123"),
 			},
@@ -357,6 +369,10 @@ func TestLocateOptionsEmpty(t *testing.T) {
 			{
 				name:  "Origins",
 				apply: loc.WithOrigin("s3://bucket-a"),
+			},
+			{
+				name:  "DataClasses",
+				apply: loc.WithDataClass("pii"),
 			},
 		}
 

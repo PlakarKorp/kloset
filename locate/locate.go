@@ -2,6 +2,7 @@ package locate
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -253,13 +254,13 @@ func WithPerWeekCap(n int) Option   { return func(p *LocateOptions) { p.Periods.
 func WithPerMonthCap(n int) Option  { return func(p *LocateOptions) { p.Periods.Month.Cap = n } }
 func WithPerYearCap(n int) Option   { return func(p *LocateOptions) { p.Periods.Year.Cap = n } }
 
-func WithPerMondayCap(n int) Option   { return func(p *LocateOptions) { p.Periods.Monday.Cap = n } }
-func WithPerTuesdayCap(n int) Option  { return func(p *LocateOptions) { p.Periods.Tuesday.Cap = n } }
+func WithPerMondayCap(n int) Option    { return func(p *LocateOptions) { p.Periods.Monday.Cap = n } }
+func WithPerTuesdayCap(n int) Option   { return func(p *LocateOptions) { p.Periods.Tuesday.Cap = n } }
 func WithPerWednesdayCap(n int) Option { return func(p *LocateOptions) { p.Periods.Wednesday.Cap = n } }
-func WithPerThursdayCap(n int) Option { return func(p *LocateOptions) { p.Periods.Thursday.Cap = n } }
-func WithPerFridayCap(n int) Option   { return func(p *LocateOptions) { p.Periods.Friday.Cap = n } }
-func WithPerSaturdayCap(n int) Option { return func(p *LocateOptions) { p.Periods.Saturday.Cap = n } }
-func WithPerSundaysCap(n int) Option  { return func(p *LocateOptions) { p.Periods.Sunday.Cap = n } }
+func WithPerThursdayCap(n int) Option  { return func(p *LocateOptions) { p.Periods.Thursday.Cap = n } }
+func WithPerFridayCap(n int) Option    { return func(p *LocateOptions) { p.Periods.Friday.Cap = n } }
+func WithPerSaturdayCap(n int) Option  { return func(p *LocateOptions) { p.Periods.Saturday.Cap = n } }
+func WithPerSundaysCap(n int) Option   { return func(p *LocateOptions) { p.Periods.Sunday.Cap = n } }
 
 func WithBefore(t time.Time) Option {
 	return func(p *LocateOptions) { p.Filters.Before = t }
@@ -588,12 +589,26 @@ func (lo *LocateOptions) applyPeriods(filtered []Item, now time.Time) (map[objec
 	return kept, reasons
 }
 
+var timeType = reflect.TypeFor[time.Time]()
+
+func isDefault(v reflect.Value) bool {
+	switch {
+	case v.Type() == timeType:
+		return v.Interface().(time.Time).IsZero()
+	case v.Kind() == reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if !isDefault(v.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case v.Kind() == reflect.Slice:
+		return v.Len() == 0
+	default:
+		return v.IsZero()
+	}
+}
+
 func (lo *LocateOptions) Empty() bool {
-	return !lo.HasPeriods() &&
-		lo.Filters.Name == "" && lo.Filters.Category == "" && lo.Filters.Environment == "" &&
-		lo.Filters.Perimeter == "" && lo.Filters.Job == "" && lo.Filters.Dataset == "" &&
-		len(lo.Filters.Tags) == 0 && len(lo.Filters.IgnoreTags) == 0 && len(lo.Filters.IDs) == 0 && len(lo.Filters.Roots) == 0 &&
-		len(lo.Filters.DataClasses) == 0 && len(lo.Filters.Types) == 0 && len(lo.Filters.Origins) == 0 &&
-		lo.Filters.Before.IsZero() && lo.Filters.Since.IsZero() && !lo.Filters.Latest &&
-		lo.GroupBy == GroupByNone
+	return isDefault(reflect.ValueOf(*lo))
 }
