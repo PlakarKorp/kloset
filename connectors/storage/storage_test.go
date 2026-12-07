@@ -9,6 +9,10 @@ import (
 	"iter"
 	"math"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -492,6 +496,29 @@ func TestNewConfigurationFromWrappedBytes(t *testing.T) {
 	*/
 }
 
+var configurationDecoders = []struct {
+	name   string
+	decode func(t *testing.T, payload []byte) (*storage.Configuration, error)
+}{
+	{"FromBytes", func(t *testing.T, payload []byte) (*storage.Configuration, error) {
+		return storage.NewConfigurationFromBytes(versioning.Version(1), payload)
+	}},
+	{"FromWrappedBytes", func(t *testing.T, payload []byte) (*storage.Configuration, error) {
+		wrappedReader, err := storage.Serialize(
+			hashing.GetHasher(storage.DEFAULT_HASHING_ALGORITHM),
+			resources.RT_CONFIG,
+			versioning.Version(1),
+			bytes.NewReader(payload),
+		)
+		require.NoError(t, err)
+
+		wrappedData, err := io.ReadAll(wrappedReader)
+		require.NoError(t, err)
+
+		return storage.NewConfigurationFromWrappedBytes(wrappedData)
+	}},
+}
+
 func TestNewConfigurationSizeBound(t *testing.T) {
 	const bound = 64 << 10
 
@@ -515,29 +542,6 @@ func TestNewConfigurationSizeBound(t *testing.T) {
 		return append(payload, 0xc0)
 	}
 
-	decoders := []struct {
-		name   string
-		decode func(t *testing.T, payload []byte) (*storage.Configuration, error)
-	}{
-		{"FromBytes", func(t *testing.T, payload []byte) (*storage.Configuration, error) {
-			return storage.NewConfigurationFromBytes(versioning.Version(1), payload)
-		}},
-		{"FromWrappedBytes", func(t *testing.T, payload []byte) (*storage.Configuration, error) {
-			wrappedReader, err := storage.Serialize(
-				hashing.GetHasher(storage.DEFAULT_HASHING_ALGORITHM),
-				resources.RT_CONFIG,
-				versioning.Version(1),
-				bytes.NewReader(payload),
-			)
-			require.NoError(t, err)
-
-			wrappedData, err := io.ReadAll(wrappedReader)
-			require.NoError(t, err)
-
-			return storage.NewConfigurationFromWrappedBytes(wrappedData)
-		}},
-	}
-
 	payloads := []struct {
 		name     string
 		payload  []byte
@@ -546,9 +550,11 @@ func TestNewConfigurationSizeBound(t *testing.T) {
 		{"AtTheBound", sized(bound), false},
 		{"OverTheBound", sized(bound + 1), true},
 		{"OverTheBound_DeeplyNested", nested(8 << 20), true},
+		// {"Timestamp": nil, "x": <bound bytes>}
+		{"OverTheBound_NilTimestamp", slices.Concat([]byte{0x82, 0xa9}, []byte("Timestamp"), []byte{0xc0, 0xa1, 'x', 0xc6, 0, 1, 0, 0}, make([]byte, bound)), true},
 	}
 
-	for _, decoder := range decoders {
+	for _, decoder := range configurationDecoders {
 		for _, tc := range payloads {
 			t.Run(decoder.name+"/"+tc.name, func(t *testing.T) {
 				decoded, err := decoder.decode(t, tc.payload)
@@ -562,6 +568,161 @@ func TestNewConfigurationSizeBound(t *testing.T) {
 				reencoded, err := decoded.ToBytes()
 				require.NoError(t, err)
 				require.True(t, bytes.Equal(tc.payload, reencoded), "decoded configuration differs from its input")
+			})
+		}
+	}
+}
+
+func TestNewConfigurationRoundTrip(t *testing.T) {
+	configurations := []struct {
+		name   string
+		mutate func(t *testing.T, cfg *storage.Configuration)
+	}{
+		{"Default", func(*testing.T, *storage.Configuration) {}},
+		{"Encrypted", func(t *testing.T, cfg *storage.Configuration) {
+			canary, err := encryption.DeriveCanary(cfg.Encryption, make([]byte, 32))
+			require.NoError(t, err)
+			cfg.Encryption.Canary = canary
+		}},
+		{"Plaintext", func(_ *testing.T, cfg *storage.Configuration) { cfg.Encryption = nil }},
+		{"Uncompressed", func(_ *testing.T, cfg *storage.Configuration) { cfg.Compression = nil }},
+		{"Ptar", func(_ *testing.T, cfg *storage.Configuration) { cfg.Packfile.MaxSize = math.MaxUint64 }},
+		{"ZeroTimestamp", func(_ *testing.T, cfg *storage.Configuration) { cfg.Timestamp = time.Time{} }},
+	}
+
+	for _, decoder := range configurationDecoders {
+		for _, tc := range configurations {
+			t.Run(decoder.name+"/"+tc.name, func(t *testing.T) {
+				cfg := storage.NewConfiguration()
+				tc.mutate(t, cfg)
+				payload, err := cfg.ToBytes()
+				require.NoError(t, err)
+
+				decoded, err := decoder.decode(t, payload)
+				require.NoError(t, err)
+
+				reencoded, err := decoded.ToBytes()
+				require.NoError(t, err)
+				require.Equal(t, payload, reencoded)
+			})
+		}
+	}
+}
+
+func configurationKeys(typ reflect.Type, prefix ...string) [][]string {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ.Kind() != reflect.Struct || typ == reflect.TypeFor[time.Time]() {
+		return nil
+	}
+
+	var paths [][]string
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		key, _, _ := strings.Cut(field.Tag.Get("msgpack"), ",")
+		if key == "-" {
+			continue
+		}
+		if key == "" {
+			key = field.Name
+		}
+		path := append(slices.Clone(prefix), key)
+		paths = append(paths, path)
+		paths = append(paths, configurationKeys(field.Type, path...)...)
+	}
+	return paths
+}
+
+func TestNewConfigurationHostileValues(t *testing.T) {
+	// msgpack reads a length it cannot trust by chunks of 1 MiB
+	const ceiling = 4 << 20
+
+	var (
+		null      = []byte{0xc0}
+		someTime  = []byte{0xd6, 0xff, 0, 0, 0, 1}
+		timestamp = append([]byte{0xa9}, "Timestamp"...)
+		mapOfTwo  = []byte{0x82}
+		// 2 GiB - 1 declared, as bytes and as a string, with no byte behind
+		bin32 = []byte{0xc6, 0x7f, 0xff, 0xff, 0xff}
+		str32 = []byte{0xdb, 0x7f, 0xff, 0xff, 0xff}
+	)
+
+	// {"a": {"b": value}}
+	under := func(path []string, value []byte) []byte {
+		var payload bytes.Buffer
+		enc := msgpack.NewEncoder(&payload)
+		for _, key := range path {
+			require.NoError(t, enc.EncodeMapLen(1))
+			require.NoError(t, enc.EncodeString(key))
+		}
+		payload.Write(value)
+		return payload.Bytes()
+	}
+
+	full := storage.NewConfiguration()
+	full.Encryption.KDFParams.ScryptParams = &encryption.ScryptParams{}
+	full.Encryption.KDFParams.Pbkdf2Params = &encryption.PBKDF2Params{}
+	encoded, err := full.ToBytes()
+	require.NoError(t, err)
+	var written map[string]any
+	require.NoError(t, msgpack.Unmarshal(encoded, &written))
+
+	type hostile struct {
+		name    string
+		payload []byte
+		refused bool
+	}
+	var payloads []hostile
+	fields := 0
+	for _, path := range configurationKeys(reflect.TypeFor[storage.Configuration]()) {
+		name := strings.Join(path, ".")
+		at := any(written)
+		for _, key := range path {
+			require.Contains(t, at, key, "%s is not a key of an encoded configuration", name)
+			at = at.(map[string]any)[key]
+		}
+
+		payloads = append(payloads,
+			// only Timestamp is refused; the sweep catches a time.Time field added later
+			hostile{"Nil/" + name, under(path, null), name == "Timestamp"},
+			hostile{"DeclaredLengthPastTheData/Bin32/" + name, under(path, bin32), true},
+			hostile{"DeclaredLengthPastTheData/Str32/" + name, under(path, str32), true},
+		)
+		if len(path) == 1 {
+			fields++
+		}
+	}
+	// msgpack also decodes a struct from an array of its fields
+	arrayOfFields := []byte{0x90 | byte(fields)}
+	payloads = append(payloads,
+		hostile{"Nil/Timestamp_BeforeAValidOne", slices.Concat(mapOfTwo, timestamp, null, timestamp, someTime), true},
+		hostile{"Nil/Timestamp_AfterAValidOne", slices.Concat(mapOfTwo, timestamp, someTime, timestamp, null), true},
+		hostile{"NotAMap/Nil", null, true},
+		hostile{"NotAMap/ArrayOfNils", slices.Concat(arrayOfFields, bytes.Repeat(null, fields)), true},
+		hostile{"NotAMap/ArrayWithAValidTimestamp", slices.Concat(arrayOfFields, someTime, bytes.Repeat(null, fields-1)), true},
+		hostile{"KeyNotAString", []byte{0x81, 0x01, 0xc0}, true},
+		// the check lets this one through, msgpack refuses it
+		hostile{"WrongType/Packfile", under([]string{"Packfile"}, []byte{0xa1, 'x'}), true},
+	)
+
+	for _, decoder := range configurationDecoders {
+		for _, tc := range payloads {
+			t.Run(decoder.name+"/"+tc.name, func(t *testing.T) {
+				var (
+					decoded       *storage.Configuration
+					err           error
+					before, after runtime.MemStats
+				)
+				runtime.ReadMemStats(&before)
+				require.NotPanics(t, func() { decoded, err = decoder.decode(t, tc.payload) })
+				runtime.ReadMemStats(&after)
+
+				if tc.refused {
+					require.Error(t, err)
+					require.Nil(t, decoded)
+				}
+				require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(ceiling), "bytes allocated for a payload of %d", len(tc.payload))
 			})
 		}
 	}

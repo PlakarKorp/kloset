@@ -17,6 +17,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"github.com/PlakarKorp/kloset/versioning"
 	"github.com/google/uuid"
 	"github.com/vmihailenco/msgpack/v5"
+	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
 
 const VERSION string = "1.0.0"
@@ -106,9 +108,40 @@ func NewConfiguration() *Configuration {
 	}
 }
 
+// checkConfiguration refuses a nil Timestamp, on which msgpack v5.4.1 panics,
+// and a length past the data, which it allocates (holds for a 64-bit int only).
+func checkConfiguration(data []byte) error {
+	dec := msgpack.NewDecoder(bytes.NewReader(data))
+	n, err := dec.DecodeMapLen()
+	if err != nil {
+		return err
+	}
+	if n < 0 {
+		return fmt.Errorf("configuration is not a map")
+	}
+	for range n {
+		key, err := dec.DecodeString()
+		if err != nil {
+			return err
+		}
+		if key == "Timestamp" {
+			if code, err := dec.PeekCode(); err == nil && code == msgpcode.Nil {
+				return fmt.Errorf("configuration has a nil timestamp")
+			}
+		}
+		if err := dec.Skip(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func NewConfigurationFromBytes(version versioning.Version, data []byte) (*Configuration, error) {
 	if len(data) > maxConfigurationSize {
 		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrConfigurationTooLarge, len(data), maxConfigurationSize)
+	}
+	if err := checkConfiguration(data); err != nil {
+		return nil, err
 	}
 
 	var configuration Configuration
@@ -137,6 +170,9 @@ func NewConfigurationFromWrappedBytes(data []byte) (*Configuration, error) {
 
 	if len(data) > maxConfigurationSize {
 		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrConfigurationTooLarge, len(data), maxConfigurationSize)
+	}
+	if err := checkConfiguration(data); err != nil {
+		return nil, err
 	}
 
 	err := msgpack.Unmarshal(data, &configuration)
