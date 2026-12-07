@@ -331,3 +331,38 @@ func TestCheckObjectSharedChunks(t *testing.T) {
 	require.NoError(t, snapshot.CovCheckObject(snap, fastA, true))
 	require.NoError(t, snapshot.CovCheckObject(snap, fastB, true))
 }
+
+// A fast check verifies existence only, so it lets a tampered chunk through;
+// it must not however make a later full check skip the MAC verification.
+func TestCheckFullAfterFastStillDetectsTamperedChunk(t *testing.T) {
+	t.Parallel()
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	const content = "the genuine content of the file"
+
+	snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+		rw := snapshot.CovRepositoryWriter(b)
+		require.NoError(t, rw.PutBlob(resources.RT_CHUNK, rw.ComputeMAC([]byte(content)), []byte("tampered bytes"), false))
+		covWriteFile(t, w, "/tampered.txt", content)
+	})
+
+	require.NoError(t, snap.Check("/", &snapshot.CheckOptions{FastCheck: true}))
+	require.Error(t, snap.Check("/", &snapshot.CheckOptions{}))
+}
+
+// The cached outcome of checking part of a snapshot must not stand for the
+// whole snapshot.
+func TestCheckSubpathDoesNotVouchForWholeSnapshot(t *testing.T) {
+	t.Parallel()
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	const content = "the genuine content of the file"
+
+	snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+		rw := snapshot.CovRepositoryWriter(b)
+		require.NoError(t, rw.PutBlob(resources.RT_CHUNK, rw.ComputeMAC([]byte(content)), []byte("tampered bytes"), false))
+		covWriteFile(t, w, "/tampered.txt", content)
+		covWriteFile(t, w, "/fine.txt", "untouched")
+	})
+
+	require.NoError(t, snap.Check("/fine.txt", &snapshot.CheckOptions{}))
+	require.Error(t, snap.Check("/", &snapshot.CheckOptions{}))
+}
