@@ -61,3 +61,16 @@ func TestNewClassifierBackendInitFailure(t *testing.T) {
 	require.ErrorContains(t, err, "broken")
 	require.Nil(t, cf)
 }
+
+func TestProcessorWriteStopsAfterBackendDeclines(t *testing.T) {
+	greedy := &writeCounter{name: "greedy", accept: 100}
+	picky := &writeCounter{name: "picky", accept: 2}
+	p := &Processor{backends: []ProcessorBackend{greedy, picky}, writeDone: map[string]struct{}{}}
+
+	for range 5 {
+		p.Write([]byte("data"))
+	}
+
+	require.Equal(t, 5, greedy.writes, "a backend that keeps accepting gets every buffer")
+	require.Equal(t, 2, picky.writes, "a backend is not called again once it returned false")
+}
