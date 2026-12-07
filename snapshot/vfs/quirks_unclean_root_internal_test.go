@@ -295,9 +295,10 @@ func TestDirpackEntriesIterTruncated(t *testing.T) {
 	second := encodeDirpackEntry(t, fileIn("/data", "b"))
 
 	cuts := map[string]int{
-		"mid size": 3,                // type byte and half the size
-		"mid body": 5 + 2,            // header and a couple of body bytes
-		"mid mac":  len(second) - 10, // body complete, MAC cut short
+		"mid size":  3,                // type byte and half the size
+		"mid body":  5 + 2,            // header and a couple of body bytes
+		"mid mac":   len(second) - 10, // body complete, MAC cut short
+		"type only": 1,                // lone type byte
 	}
 	for name, cut := range cuts {
 		t.Run(name, func(t *testing.T) {
@@ -380,3 +381,33 @@ func TestDirpackEntriesIterReaderError(t *testing.T) {
 type errReader struct{ err error }
 
 func (e *errReader) Read([]byte) (int, error) { return 0, e.err }
+
+// A dirpack lists a single directory: an entry claiming another parent must
+// be rejected.
+func TestDirpackEntriesIterRejectsForeignParent(t *testing.T) {
+	raw := dirpackOf(t, fileIn("/", "link"), fileIn("/link", "child"))
+	var names []string
+	var errs []error
+	for e, err := range dirpackEntriesIter("/", bytes.NewReader(raw)) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		names = append(names, e.Path())
+	}
+	require.Equal(t, []string{"/link"}, names)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], ErrMalformedEntry)
+}
+
+// integration/fs up to v1.1.7 recorded "/C:" as the parent of the root's
+// children on windows; such dirpacks must keep listing.
+func TestDirpackEntriesIterAcceptsWindowsBugParent(t *testing.T) {
+	raw := dirpackOf(t, fileIn("/C:", "Users"), fileIn("/", "tmp"))
+	var names []string
+	for e, err := range dirpackEntriesIter("/", bytes.NewReader(raw)) {
+		require.NoError(t, err)
+		names = append(names, e.FileInfo.Lname)
+	}
+	require.Equal(t, []string{"Users", "tmp"}, names)
+}

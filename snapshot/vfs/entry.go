@@ -287,8 +287,8 @@ func readDirPackHdr(rd io.Reader) (typ uint8, siz uint32, err error) {
 	if err = binary.Read(rd, endian, &typ); err != nil {
 		return
 	}
-	if err = binary.Read(rd, endian, &siz); err != nil {
-		return
+	if err = binary.Read(rd, endian, &siz); err == io.EOF {
+		err = io.ErrUnexpectedEOF
 	}
 	return
 }
@@ -363,7 +363,7 @@ func dirpackEntriesIter(prefix string, rd io.Reader) iter.Seq2[*Entry, error] {
 			}
 
 			// a dirpack lists one directory: every record is a direct child.
-			if entry.ParentPath != prefix && prefix == "/" && isParentPathWindowsBug(entry.ParentPath) {
+			if entry.ParentPath != prefix && !(prefix == "/" && isParentPathWindowsBug(entry.ParentPath)) {
 				yield(nil, fmt.Errorf("%w: entry %q claims parent %q in dirpack for %q",
 					ErrMalformedEntry, entry.FileInfo.Lname, entry.ParentPath, prefix))
 				return
@@ -567,7 +567,7 @@ func (vf *vdir) ReadDir(n int) (entries []fs.DirEntry, err error) {
 		}
 	}
 
-	if len(entries) == 0 {
+	if len(entries) == 0 && n > 0 {
 		err = io.EOF
 	}
 	if e := vf.iter.Err(); e != nil {
