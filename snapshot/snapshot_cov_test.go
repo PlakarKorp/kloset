@@ -131,27 +131,3 @@ func TestSynchronizeCancelled(t *testing.T) {
 		})
 	}
 }
-
-// Entries recorded below a symlink are not restored through it: an exporter
-// would otherwise write outside the restored tree.
-func TestExportSkipsEntriesBelowSymlink(t *testing.T) {
-	t.Parallel()
-	for name, flags := range map[string]location.Flags{
-		"dirpack": 0,
-	} {
-		t.Run(name, func(t *testing.T) {
-			repo := ptesting.GenerateRepository(t, nil, nil, nil)
-			snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
-				covWriteFile(t, w, "/real/ok.txt", "ok")
-				require.NoError(t, w.Symlink("/etc", "/real/link", objects.FileInfo{Lmode: 0777}))
-				covWriteFile(t, w, "/real/link/passwd", "evil")
-				covWriteFile(t, w, "/real/link/deep/x", "evil too")
-			})
-
-			exp := newCovExporter(flags)
-			require.NoError(t, snap.Export(exp, "/", &snapshot.ExportOptions{}))
-			require.Equal(t, map[string]string{"/real/ok.txt": "ok"}, exp.files)
-			require.Equal(t, map[string]string{"/real/link": "/etc"}, exp.links)
-		})
-	}
-}

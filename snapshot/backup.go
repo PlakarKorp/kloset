@@ -1385,6 +1385,12 @@ func (snap *Builder) relinkNodesRecursive(sourceCtx *sourceContext, pathname str
 	parent := path.Dir(pathname)
 
 	if item == nil {
+		if ok, err := sourceCtx.scanLog.Has(pathname); err != nil {
+			return err
+		} else if ok {
+			return fmt.Errorf("%s: entries below a non-directory", pathname)
+		}
+
 		dirEntry := vfs.NewEntry(parent, &connectors.Record{
 			Pathname: pathname,
 			FileInfo: objects.FileInfo{
@@ -1432,7 +1438,9 @@ func (snap *Builder) relinkNodes(sourceCtx *sourceContext) error {
 		}
 
 		missingMap[path.Dir(e.Path)] = struct{}{}
-		delete(missingMap, e.Path)
+		if e.Kind == scanlog.KindDirectory {
+			delete(missingMap, e.Path)
+		}
 	}
 
 	for missingDir := range missingMap {

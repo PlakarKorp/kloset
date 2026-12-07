@@ -220,3 +220,34 @@ func TestBackupCancelled(t *testing.T) {
 func TestBackupImporterFailureInFlight(t *testing.T) {
 	covBackupImporterFailure(t, covFailingImporter{withRecords: true})
 }
+
+// An importer cannot put entries below a path it recorded as a file or a
+// symlink: the backup fails rather than record two entries at that path.
+func TestBackupRejectsEntriesBelowNonDirectory(t *testing.T) {
+	t.Parallel()
+	for name, add := range map[string]func(*covWriter) error{
+		"symlink": func(w *covWriter) error {
+			return w.Symlink("/etc", "/real/link", objects.FileInfo{Lmode: 0777})
+		},
+		"file": func(w *covWriter) error {
+			return w.WriteFile("/real/link", objects.FileInfo{Lmode: 0644, Lsize: -1}, strings.NewReader("data"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := ptesting.GenerateRepository(t, nil, nil, nil)
+			builder, err := snapshot.Create(repo, repository.DefaultType, "", objects.NilMac, &snapshot.BuilderOptions{Name: "below"})
+			require.NoError(t, err)
+
+			w, err := covNewWriter(builder, "mem://below", "mem", "/")
+			require.NoError(t, err)
+			covWriteFile(t, w, "/real/ok.txt", "ok")
+			require.NoError(t, add(w))
+			covWriteFile(t, w, "/real/link/passwd", "below")
+			covWriteFile(t, w, "/real/link/deep/x", "further below")
+
+			require.ErrorContains(t, w.Close(), "/real/link: entries below a non-directory")
+			require.Empty(t, builder.Header.Sources)
+			require.NoError(t, builder.Close())
+		})
+	}
+}
