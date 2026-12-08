@@ -243,6 +243,18 @@ func TestNewConfigurationFromBytes(t *testing.T) {
 		require.Nil(t, decoded)
 		require.Error(t, err)
 	})
+
+	t.Run("Fails_IfKDFParamsInvalid", func(t *testing.T) {
+		cfg := storage.NewConfiguration()
+		cfg.Encryption.KDFParams.Argon2idParams = nil
+
+		data, err := cfg.ToBytes()
+		require.NoError(t, err)
+
+		decoded, err := storage.NewConfigurationFromBytes(versioning.Version(1), data)
+		require.Nil(t, decoded)
+		require.Error(t, err)
+	})
 }
 
 func TestNewConfigurationFromWrappedBytes(t *testing.T) {
@@ -329,6 +341,29 @@ func TestNewConfigurationFromWrappedBytes(t *testing.T) {
 		decoded, err := storage.NewConfigurationFromWrappedBytes([]byte("short"))
 		require.Nil(t, decoded)
 		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	})
+
+	t.Run("Fails_IfKDFParamsInvalid", func(t *testing.T) {
+		cfg := storage.NewConfiguration()
+		cfg.Encryption.KDFParams.Argon2idParams = nil
+
+		payload, err := cfg.ToBytes()
+		require.NoError(t, err)
+
+		wrappedReader, err := storage.Serialize(
+			sha256.New(),
+			resources.RT_CONFIG,
+			versioning.Version(1),
+			bytes.NewReader(payload),
+		)
+		require.NoError(t, err)
+
+		wrappedData, err := io.ReadAll(wrappedReader)
+		require.NoError(t, err)
+
+		decoded, err := storage.NewConfigurationFromWrappedBytes(wrappedData)
+		require.Nil(t, decoded)
+		require.Error(t, err)
 	})
 
 	/*
