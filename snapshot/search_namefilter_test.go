@@ -48,9 +48,7 @@ func generateSnapshotWithTracks(t *testing.T) *snapshot.Snapshot {
 
 func searchNames(t *testing.T, snap *snapshot.Snapshot, opts *snapshot.SearchOpts) []string {
 	t.Helper()
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
-
+	it := snap.Search(context.Background(), opts)
 	var names []string
 	for entry, err := range it {
 		require.NoError(t, err)

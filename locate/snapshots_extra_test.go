@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLocateSnapshotByPrefixAmbiguous(t *testing.T) {
+func TestLocateSnapshotByEmptyPrefix(t *testing.T) {
 	repo := ptesting.GenerateRepository(t, nil, nil, nil)
 	files := []ptesting.MockFile{ptesting.NewMockFile("a.txt", 0644, "hello")}
 	s1 := ptesting.GenerateSnapshot(t, repo, files)
@@ -20,7 +20,7 @@ func TestLocateSnapshotByPrefixAmbiguous(t *testing.T) {
 
 	// The empty prefix matches every snapshot.
 	_, err := locate.LocateSnapshotByPrefix(repo, "")
-	require.ErrorContains(t, err, "ambiguous")
+	require.ErrorContains(t, err, "missing snapshot ID")
 }
 
 func TestOpenSnapshotByPathErrorsAndRoots(t *testing.T) {
