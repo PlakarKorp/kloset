@@ -27,7 +27,7 @@ type Snapshot struct {
 	repository *repository.Repository
 	checkCache *caching.CheckCache
 
-	filesystem *vfs.Filesystem
+	sourceViews []*SourceView
 
 	Header *header.Header
 }
@@ -64,9 +64,14 @@ func Load(repo *repository.Repository, Identifier objects.MAC) (*Snapshot, error
 		return nil, err
 	}
 
-	snapshot := &Snapshot{}
-	snapshot.repository = repo
-	snapshot.Header = hdr
+	snapshot := &Snapshot{
+		sourceViews: make([]*SourceView, len(hdr.Sources)),
+		repository:  repo,
+		Header:      hdr,
+	}
+	for i := range hdr.Sources {
+		snapshot.sourceViews[i] = &SourceView{snapshot: snapshot, sourceIndex: i}
+	}
 
 	repo.Logger().Trace("snapshot", "%x: Load()", snapshot.Header.GetIndexShortID())
 	return snapshot, nil
@@ -166,20 +171,16 @@ const batchSizeListPackfiles = 1024
 // The loop doesn't abort on a failure, as a best effort listing, it's the
 // responsability of the caller to interrupt the iteration.
 func (snap *Snapshot) ListPackfiles() (iter.Seq2[objects.MAC, error], error) {
-	pvfs, err := snap.Filesystem()
-	if err != nil {
-		return nil, err
-	}
-
 	// Sanity check, first let's verify that we know about everything in this
 	// snapshot otherwise we abort.
 	expected := []string{"content-type", "dirpack", "summary"}
-	for idx := range snap.ListIndexes() {
-		if !slices.Contains(expected, idx) {
-			return nil, fmt.Errorf("Unexpected index %s found, snapshot might have been created with a more recent version.", idx)
+	for i, sv := range snap.sourceViews {
+		for idx := range sv.ListIndexes() {
+			if !slices.Contains(expected, idx) {
+				return nil, fmt.Errorf("source %d: unexpected index %s, snapshot might have been created with a more recent version.", i, idx)
+			}
 		}
 	}
-
 	return func(yield func(objects.MAC, error) bool) {
 		if !yield(getPackfileForBlobWithError(snap, resources.RT_SNAPSHOT, snap.Header.Identifier)) {
 			return
@@ -191,211 +192,11 @@ func (snap *Snapshot) ListPackfiles() (iter.Seq2[objects.MAC, error], error) {
 			}
 		}
 
-		if !yield(getPackfileForBlobWithError(snap, resources.RT_VFS_BTREE, snap.Header.Sources[0].VFS.Root)) {
-			return
-		}
-
-		var macs []repository.BlobReq
-
-		/* Iterate over all the VFS, resolving both Nodes and actual VFS entries. */
-		fsIter := pvfs.IterNodes()
-		for fsIter.Next() {
-			macNode, node := fsIter.Current()
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_VFS_NODE, macNode)) {
-				return
-			}
-
-			for i, entry := range node.Values {
-				if !yield(getPackfileForBlobWithErrorWithKey(snap, node.Keys[i], resources.RT_VFS_ENTRY, entry)) {
-					return
-				}
-
-				macs = append(macs, repository.BlobReq{
-					Type: resources.RT_VFS_ENTRY,
-					MAC:  entry,
-				})
-
-				if len(macs) >= batchSizeListPackfiles {
-					if !snap.batchVfsEntries(macs, yield) {
-						return
-					}
-
-					macs = macs[:0]
-				}
-			}
-		}
-
-		if err := fsIter.Err(); err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("failed to walk the vfs: %w", err)) {
+		for _, sourceView := range snap.sourceViews {
+			if !sourceView.ListPackfiles(yield) {
 				return
 			}
 		}
-
-		// Flush the remaining entries.
-		if !snap.batchVfsEntries(macs, yield) {
-			return
-		}
-
-		if !yield(getPackfileForBlobWithError(snap, resources.RT_ERROR_BTREE, snap.Header.Sources[0].VFS.Errors)) {
-			return
-		}
-		errIter := pvfs.IterErrorNodes()
-		for errIter.Next() {
-			macNode, node := errIter.Current()
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_ERROR_NODE, macNode)) {
-				return
-			}
-
-			for _, error := range node.Values {
-				if !yield(getPackfileForBlobWithError(snap, resources.RT_ERROR_ENTRY, error)) {
-					return
-				}
-			}
-		}
-
-		if err := errIter.Err(); err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("failed to walk the error tree: %w", err)) {
-				return
-			}
-		}
-
-		if !yield(getPackfileForBlobWithError(snap, resources.RT_XATTR_BTREE, snap.Header.Sources[0].VFS.Xattrs)) {
-			return
-		}
-		xattrIter := pvfs.XattrNodes()
-		for xattrIter.Next() {
-			mac, node := xattrIter.Current()
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_XATTR_NODE, mac)) {
-				return
-			}
-
-			for _, error := range node.Values {
-				if !yield(getPackfileForBlobWithError(snap, resources.RT_XATTR_ENTRY, error)) {
-					return
-				}
-			}
-		}
-
-		if err := xattrIter.Err(); err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("failed to walk the xattr tree: %w", err)) {
-				return
-			}
-		}
-
-		tree, err := snap.ContentTypeIdx()
-		if err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("Failed to deserialize root entry %s", err)) {
-				return
-			}
-		}
-
-		if tree != nil {
-			// We know it exists at this point so no need to check for found
-			ctRoot, _ := snap.ContentTypeIdxRoot()
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_BTREE_ROOT, ctRoot)) {
-				return
-			}
-
-			indexIter := tree.IterDFS()
-			for indexIter.Next() {
-				mac, _ := indexIter.Current()
-				if !yield(getPackfileForBlobWithError(snap, resources.RT_BTREE_NODE, mac)) {
-					return
-				}
-			}
-
-			if err := indexIter.Err(); err != nil {
-				if !yield(objects.MAC{}, fmt.Errorf("failed to walk the content-type tree: %w", err)) {
-					return
-				}
-			}
-		}
-
-		dirpack, err := snap.DirPack()
-		if err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("Failed to deserialize root entry %s", err)) {
-				return
-			}
-		}
-
-		macs = macs[:0]
-		if dirpack != nil {
-			dirpackRoot, _ := snap.DirPackRoot()
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_BTREE_ROOT, dirpackRoot)) {
-				return
-			}
-
-			indexIter := dirpack.IterDFS()
-			for indexIter.Next() {
-				mac, node := indexIter.Current()
-				if !yield(getPackfileForBlobWithError(snap, resources.RT_BTREE_NODE, mac)) {
-					return
-				}
-
-				for _, dirpackObject := range node.Values {
-					if !yield(getPackfileForBlobWithError(snap, resources.RT_OBJECT, dirpackObject)) {
-						return
-					}
-
-					macs = append(macs, repository.BlobReq{
-						Type: resources.RT_OBJECT,
-						MAC:  dirpackObject,
-					})
-
-					if len(macs) >= batchSizeListPackfiles {
-						if !snap.batchObjectEntries(macs, yield) {
-							return
-						}
-						macs = macs[:0]
-					}
-				}
-			}
-
-			if err := indexIter.Err(); err != nil {
-				if !yield(objects.MAC{}, fmt.Errorf("failed to walk the dirpack tree: %w", err)) {
-					return
-				}
-			}
-		}
-
-		if !snap.batchObjectEntries(macs, yield) {
-			return
-		}
-
-		summary, err := snap.SummaryIdx()
-		if err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("Failed to deserialize root entry %s", err)) {
-				return
-			}
-		}
-
-		if summary != nil {
-			summaryRoot, _ := snap.SummaryIdxRoot()
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_BTREE_ROOT, summaryRoot)) {
-				return
-			}
-
-			indexIter := summary.IterDFS()
-			for indexIter.Next() {
-				mac, node := indexIter.Current()
-				if !yield(getPackfileForBlobWithError(snap, resources.RT_BTREE_NODE, mac)) {
-					return
-				}
-
-				for _, summaryItem := range node.Values {
-					if !yield(getPackfileForBlobWithError(snap, resources.RT_VFS_SUMMARY, summaryItem)) {
-						return
-					}
-				}
-			}
-
-			if err := indexIter.Err(); err != nil {
-				if !yield(objects.MAC{}, fmt.Errorf("failed to walk the summary tree: %w", err)) {
-					return
-				}
-			}
-		}
-
 	}, nil
 }
 
