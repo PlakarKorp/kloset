@@ -1,15 +1,12 @@
 package packer
 
 import (
-	"context"
 	"fmt"
 	"hash"
 	"io"
 	"runtime"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/PlakarKorp/kloset/caching"
 	"github.com/PlakarKorp/kloset/connectors/storage"
@@ -58,16 +55,11 @@ func NewPlatarPackerManager(ctx *kcontext.KContext, storageConfiguration *storag
 }
 
 func (mgr *platarPackerManager) Run() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	pfile := NewPackWriter(mgr.flush, mgr.encodingFunc, mgr.hashFactory, mgr.packingCache)
-	workerGroup, workerCtx := errgroup.WithContext(ctx)
-	workerGroup.Go(func() error {
+
+	work := func() error {
 		for {
 			select {
-			case <-workerCtx.Done():
-				return workerCtx.Err()
 			case <-mgr.closing:
 				// Channel is buffered we need to drain, we can't close it
 				// to avoid a panic in Put.
@@ -93,16 +85,15 @@ func (mgr *platarPackerManager) Run() error {
 				}
 			}
 		}
-	})
+	}
 
-	// Wait for workers to finish.
-	if err := workerGroup.Wait(); err != nil {
-		mgr.appCtx.GetLogger().Error("Worker group error: %s", err)
-		cancel() // Propagate cancellation.
+	err := work()
+	if err != nil {
+		mgr.appCtx.GetLogger().Error("platar error: %s", err)
 		mgr.appCtx.Cancel(err)
 	}
 
-	err := pfile.Finalize()
+	err = pfile.Finalize()
 
 	// Signal completion.
 	mgr.packerChanDone <- struct{}{}
