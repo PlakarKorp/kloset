@@ -2,6 +2,7 @@ package snapshot_test
 
 import (
 	"context"
+	"io/fs"
 	"testing"
 
 	"github.com/PlakarKorp/kloset/snapshot"
@@ -78,8 +79,7 @@ func TestSearchMimesWithNameFilter(t *testing.T) {
 }
 
 // TestSearchMimesWithPrefixFilter drives the prefix-mismatch `continue` inside
-// visitmimes: a prefix that excludes the matched entries means the iterator
-// walks the index but yields nothing matching.
+// visitfiles: a missing prefix in all sources yields ErrNotExist.
 func TestSearchMimesWithPrefixFilter(t *testing.T) {
 	_, snap := generateSnapshotWithFiles(t)
 	defer snap.Close()
@@ -93,12 +93,14 @@ func TestSearchMimesWithPrefixFilter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, it)
 
-	count := 0
+	var itErr error
 	for _, err := range it {
-		require.NoError(t, err)
-		count++
+		if err != nil {
+			itErr = err
+			break
+		}
 	}
-	require.Equal(t, 0, count, "no entry should match a prefix outside the tree")
+	require.ErrorIs(t, itErr, fs.ErrNotExist)
 }
 
 // TestSearchMimesExactNameFilter hits the exact-match (path.Base == NameFilter)
