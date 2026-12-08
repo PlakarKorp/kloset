@@ -82,10 +82,14 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 	// these are wrong and need to be actually computed from the
 	// entry that we're about to walk.  keeping for now for
 	// simplicity.
-	fileCount := snap.Header.GetSource(0).Summary.Directory.Files + snap.Header.GetSource(0).Summary.Below.Files
-	dirCount := snap.Header.GetSource(0).Summary.Directory.Directories + snap.Header.GetSource(0).Summary.Below.Directories - uint64(len(strings.Split(pathname, "/"))-2)
-	symlinkCount := snap.Header.GetSource(0).Summary.Directory.Symlinks + snap.Header.GetSource(0).Summary.Below.Symlinks
-	totalSize := snap.Header.GetSource(0).Summary.Directory.Size + snap.Header.GetSource(0).Summary.Below.Size
+	var fileCount, dirCount, symlinkCount, totalSize uint64
+	for _, sv := range snap.sourceViews {
+		summary := sv.Summary()
+		fileCount += summary.Directory.Files + summary.Below.Files
+		dirCount += summary.Directory.Directories + summary.Below.Directories - uint64(len(strings.Split(pathname, "/"))-2)
+		symlinkCount += summary.Directory.Symlinks + summary.Below.Symlinks
+		totalSize += summary.Directory.Size + summary.Below.Size
+	}
 
 	emitter.FilesystemSummary(fileCount, dirCount, symlinkCount, 0, totalSize)
 

@@ -225,3 +225,11 @@ func (sv *SourceView) ListPackfiles(yield func(objects.MAC, error) bool) bool {
 	}
 	return true
 }
+
+func (sv *SourceView) Summary() vfs.Summary {
+	return sv.snapshot.Header.GetSource(sv.sourceIndex).Summary
+}
+
+func (sv *SourceView) LogicalSize() int64 {
+	return int64(sv.Summary().Directory.Size + sv.Summary().Below.Size)
+}
