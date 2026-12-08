@@ -198,7 +198,7 @@ func (sv *SourceView) visitfiles(ctx context.Context, opts *SearchOpts, names *n
 	return true
 }
 
-func visitfiles(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *nameFilter) (iter.Seq2[*vfs.Entry, error], error) {
+func visitfiles(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *nameFilter) iter.Seq2[*vfs.Entry, error] {
 	return func(yield func(*vfs.Entry, error) bool) {
 		isPrefixBased := len(opts.Prefix) > 0
 		prefixFoundInSource := false
@@ -221,7 +221,7 @@ func visitfiles(ctx context.Context, snap *Snapshot, opts *SearchOpts, names *na
 		if !prefixFoundInSource && isPrefixBased {
 			yield(nil, fmt.Errorf("%s: %w", opts.Prefix, fs.ErrNotExist))
 		}
-	}, nil
+	}
 }
 
 // hasPrefix reports whether prefix exists in this source's filesystem.
@@ -238,7 +238,7 @@ func (sv *SourceView) hasPrefix(prefix string) (bool, error) {
 	return true, nil
 }
 
-func (snap *Snapshot) Search(ctx context.Context, opts *SearchOpts) (iter.Seq2[*vfs.Entry, error], error) {
+func (snap *Snapshot) Search(ctx context.Context, opts *SearchOpts) iter.Seq2[*vfs.Entry, error] {
 	if opts.Prefix != "" {
 		opts.Prefix = path.Clean(opts.Prefix)
 		if !strings.HasSuffix(opts.Prefix, "/") {
@@ -246,14 +246,9 @@ func (snap *Snapshot) Search(ctx context.Context, opts *SearchOpts) (iter.Seq2[*
 		}
 	}
 
-	it, err := visitfiles(ctx, snap, opts, newNameFilter(opts.NameFilter))
-	if err != nil {
-		return nil, err
-	}
-
 	var n, m int
 	return func(yield func(*vfs.Entry, error) bool) {
-		for entry, err := range it {
+		for entry, err := range visitfiles(ctx, snap, opts, newNameFilter(opts.NameFilter)) {
 			if err != nil {
 				yield(nil, err)
 				return
@@ -275,5 +270,5 @@ func (snap *Snapshot) Search(ctx context.Context, opts *SearchOpts) (iter.Seq2[*
 				return
 			}
 		}
-	}, nil
+	}
 }
