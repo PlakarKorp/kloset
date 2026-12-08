@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math"
 
 	siv "github.com/PlakarKorp/aes-gcm-siv"
 	"github.com/PlakarKorp/kloset/hashing"
@@ -131,8 +132,82 @@ func NewDefaultConfiguration() *Configuration {
 	return NewConfiguration(DEFAULT_KDF)
 }
 
+// Costs are capped at four times the defaults: the parameters are read
+// before anything authenticates the configuration.
+const (
+	kdfKeyLen           = 32 // AES-256 and keyed BLAKE3 take nothing else
+	maxArgon2idTime     = 4 * 4
+	maxArgon2idMemory   = 4 * 256 * 1024
+	maxScryptN          = 4 * (1 << 15)
+	maxScryptR          = 4 * 8
+	maxScryptP          = 4 * 1
+	maxPBKDF2Iterations = 4 * 100000
+)
+
+// Validate refuses parameters DeriveKey cannot run or that exceed the caps.
+func (params KDFParams) Validate() error {
+	type bound struct {
+		name          string
+		val, min, max int64
+	}
+	var bounds []bound
+
+	switch params.KDF {
+	case "ARGON2ID":
+		p := params.Argon2idParams
+		if p == nil {
+			return fmt.Errorf("missing %s parameters", params.KDF)
+		}
+		bounds = []bound{
+			{"time", int64(p.Time), 1, maxArgon2idTime},
+			{"memory", int64(p.Memory), 0, maxArgon2idMemory},
+			{"threads", int64(p.Threads), 1, math.MaxUint8},
+			{"key length", int64(p.KeyLen), kdfKeyLen, kdfKeyLen},
+		}
+	case "SCRYPT":
+		p := params.ScryptParams
+		if p == nil {
+			return fmt.Errorf("missing %s parameters", params.KDF)
+		}
+		if p.N&(p.N-1) != 0 {
+			return fmt.Errorf("invalid %s parameters: N %d is not a power of two", params.KDF, p.N)
+		}
+		bounds = []bound{
+			{"N", int64(p.N), 2, maxScryptN},
+			{"r", int64(p.R), 1, maxScryptR},
+			{"p", int64(p.P), 1, maxScryptP},
+			{"key length", int64(p.KeyLen), kdfKeyLen, kdfKeyLen},
+		}
+	case "PBKDF2":
+		p := params.Pbkdf2Params
+		if p == nil {
+			return fmt.Errorf("missing %s parameters", params.KDF)
+		}
+		if hashing.GetHasher(p.Hashing) == nil {
+			return fmt.Errorf("invalid %s parameters: unknown hash %q", params.KDF, p.Hashing)
+		}
+		bounds = []bound{
+			{"iterations", int64(p.Iterations), 1, maxPBKDF2Iterations},
+			{"key length", int64(p.KeyLen), kdfKeyLen, kdfKeyLen},
+		}
+	default:
+		return fmt.Errorf("unsupported KDF: %s", params.KDF)
+	}
+
+	for _, b := range bounds {
+		if b.val < b.min || b.val > b.max {
+			return fmt.Errorf("invalid %s parameters: %s %d not in [%d, %d]", params.KDF, b.name, b.val, b.min, b.max)
+		}
+	}
+	return nil
+}
+
 // DeriveKey generates a secret from a passphrase using configured KDF parameters
 func DeriveKey(params KDFParams, passphrase []byte) ([]byte, error) {
+	if err := params.Validate(); err != nil {
+		return nil, err
+	}
+
 	switch params.KDF {
 	case "ARGON2ID":
 		return argon2.IDKey(passphrase, params.Salt[:], params.Argon2idParams.Time, params.Argon2idParams.Memory, params.Argon2idParams.Threads, params.Argon2idParams.KeyLen), nil

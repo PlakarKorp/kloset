@@ -256,6 +256,87 @@ func TestDeriveKey(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, key)
 	})
+
+	// Argon2id threads defaulted to the CPU count in v0.4.25-alpha.
+	t.Run("ValidKey:ARGON2ID_255Threads", func(t *testing.T) {
+		params, err := enc.NewDefaultKDFParams("ARGON2ID")
+		require.NoError(t, err)
+		params.Argon2idParams.Threads = 255
+
+		key, err := enc.DeriveKey(*params, []byte("strong passphrase"))
+		require.NoError(t, err)
+		require.Len(t, key, 32)
+	})
+}
+
+func TestDeriveKey_BadParameters(t *testing.T) {
+	testCases := []struct {
+		name   string
+		kdf    string
+		tweak  func(*enc.KDFParams)
+		reason string
+	}{
+		{"Argon2id_Missing", "ARGON2ID", func(p *enc.KDFParams) { p.Argon2idParams = nil }, "missing"},
+		{"Argon2id_ZeroTime", "ARGON2ID", func(p *enc.KDFParams) { p.Argon2idParams.Time = 0 }, "time"},
+		{"Argon2id_ZeroThreads", "ARGON2ID", func(p *enc.KDFParams) { p.Argon2idParams.Threads = 0 }, "threads"},
+		{"Argon2id_TimeAboveCap", "ARGON2ID", func(p *enc.KDFParams) { p.Argon2idParams.Time = 17 }, "time"},
+		{"Argon2id_MemoryAboveCap", "ARGON2ID", func(p *enc.KDFParams) { p.Argon2idParams.Memory = 1024*1024 + 1 }, "memory"},
+		{"Argon2id_KeyLen", "ARGON2ID", func(p *enc.KDFParams) { p.Argon2idParams.KeyLen = 16 }, "key length"},
+
+		{"Scrypt_Missing", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams = nil }, "missing"},
+		{"Scrypt_NNotPowerOfTwo", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.N = 1000 }, "not a power of two"},
+		{"Scrypt_NAboveCap", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.N = 1 << 18 }, "N 262144"},
+		{"Scrypt_ZeroR", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.R = 0 }, "r 0"},
+		{"Scrypt_RAboveCap", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.R = 33 }, "r 33"},
+		{"Scrypt_ZeroP", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.P = 0 }, "p 0"},
+		{"Scrypt_PAboveCap", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.P = 5 }, "p 5"},
+		{"Scrypt_KeyLen", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.KeyLen = 16 }, "key length"},
+
+		{"PBKDF2_Missing", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params = nil }, "missing"},
+		{"PBKDF2_UnknownHash", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.Hashing = "MD5" }, "unknown hash"},
+		{"PBKDF2_ZeroIterations", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.Iterations = 0 }, "iterations"},
+		{"PBKDF2_IterationsAboveCap", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.Iterations = 400001 }, "iterations"},
+		{"PBKDF2_KeyLen", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.KeyLen = 0 }, "key length"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			params, err := enc.NewDefaultKDFParams(tc.kdf)
+			require.NoError(t, err)
+			tc.tweak(params)
+
+			key, err := enc.DeriveKey(*params, []byte("strong passphrase"))
+			require.ErrorContains(t, err, tc.reason)
+			require.Nil(t, key)
+		})
+	}
+}
+
+func TestKDFParamsValidate_AtCaps(t *testing.T) {
+	testCases := []struct {
+		kdf   string
+		tweak func(*enc.KDFParams)
+	}{
+		{"ARGON2ID", func(p *enc.KDFParams) {
+			p.Argon2idParams.Time, p.Argon2idParams.Memory, p.Argon2idParams.Threads = 16, 1024*1024, 255
+		}},
+		{"SCRYPT", func(p *enc.KDFParams) {
+			p.ScryptParams.N, p.ScryptParams.R, p.ScryptParams.P = 1<<17, 32, 4
+		}},
+		{"PBKDF2", func(p *enc.KDFParams) {
+			p.Pbkdf2Params.Iterations, p.Pbkdf2Params.Hashing = 400000, "BLAKE3"
+		}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.kdf, func(t *testing.T) {
+			params, err := enc.NewDefaultKDFParams(tc.kdf)
+			require.NoError(t, err)
+			tc.tweak(params)
+
+			require.NoError(t, params.Validate())
+		})
+	}
 }
 
 func TestEncryptSubkey(t *testing.T) {
