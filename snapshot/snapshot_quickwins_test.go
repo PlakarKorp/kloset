@@ -69,10 +69,8 @@ func TestSearchMimesWithNameFilter(t *testing.T) {
 		Mimes:      []string{"text/plain"},
 		NameFilter: "*.txt",
 	}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
-
 	for _, err := range it {
 		require.NoError(t, err)
 	}
@@ -89,8 +87,7 @@ func TestSearchMimesWithPrefixFilter(t *testing.T) {
 		Mimes:     []string{"text/plain"},
 		Prefix:    "/nonexistent",
 	}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
 
 	var itErr error
@@ -114,10 +111,8 @@ func TestSearchMimesExactNameFilter(t *testing.T) {
 		Mimes:      []string{"text/plain"},
 		NameFilter: "readme.txt",
 	}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
-
 	for _, err := range it {
 		require.NoError(t, err)
 	}

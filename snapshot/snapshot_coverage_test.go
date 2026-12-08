@@ -48,9 +48,11 @@ func TestSearchRecursiveAll(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	count := 0
 	for _, err := range it {
@@ -67,9 +69,11 @@ func TestSearchWithPrefix(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true, Prefix: "/docs"}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	for range it {
 	}
@@ -82,9 +86,11 @@ func TestSearchNonRecursive(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: false, Prefix: "/docs"}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	for range it {
 	}
@@ -96,9 +102,11 @@ func TestSearchWithNameFilterGlob(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true, NameFilter: "*.txt"}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	for range it {
 	}
@@ -111,8 +119,11 @@ func TestSearchWithNameFilterRegex(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true, NameFilter: ".*\\.txt$"}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	for range it {
 	}
@@ -125,8 +136,11 @@ func TestSearchWithExactNameFilter(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true, NameFilter: "readme.txt"}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	for range it {
 	}
@@ -138,8 +152,11 @@ func TestSearchPagination(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true, Offset: 1, Limit: 1}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 
 	for range it {
 	}
@@ -152,11 +169,10 @@ func TestSearchWithMimes(t *testing.T) {
 	defer snap.Close()
 
 	opts := &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}}
-	it, err := snap.Search(context.Background(), opts)
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), opts)
 	require.NotNil(t, it)
-
-	for range it {
+	for _, err := range it {
+		require.NoError(t, err)
 	}
 }
 
@@ -170,10 +186,10 @@ func TestSearchCancelled(t *testing.T) {
 	cancel()
 
 	opts := &snapshot.SearchOpts{Recursive: true}
-	it, err := snap.Search(ctx, opts)
-	require.NoError(t, err)
-
-	for range it {
+	it := snap.Search(ctx, opts)
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.Error(t, err, context.Canceled)
 	}
 }
 
