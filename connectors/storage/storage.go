@@ -108,6 +108,9 @@ func NewConfigurationFromBytes(version versioning.Version, data []byte) (*Config
 	if err != nil {
 		return nil, err
 	}
+	if err := configuration.validate(); err != nil {
+		return nil, err
+	}
 	configuration.Version = version
 	return &configuration, nil
 }
@@ -128,8 +131,18 @@ func NewConfigurationFromWrappedBytes(data []byte) (*Configuration, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := configuration.validate(); err != nil {
+		return nil, err
+	}
 	configuration.Version = version
 	return &configuration, nil
+}
+
+func (c *Configuration) validate() error {
+	if c.Encryption == nil {
+		return nil
+	}
+	return c.Encryption.KDFParams.Validate()
 }
 
 func (c *Configuration) ToBytes() ([]byte, error) {
