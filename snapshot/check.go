@@ -43,7 +43,7 @@ var (
 )
 
 func checkChunk(snap *Snapshot, chunk *objects.Chunk, hasher hash.Hash, fast bool, checkCtx *checkContext) error {
-	chunkStatus, err := snap.checkCache.GetChunkStatus(chunk.ContentMAC)
+	chunkStatus, err := snap.checkCache.GetChunkStatus(chunk.ContentMAC, fast)
 	if err != nil {
 		return err
 	}
@@ -68,18 +68,18 @@ func checkChunk(snap *Snapshot, chunk *objects.Chunk, hasher hash.Hash, fast boo
 	if fast {
 		if !snap.repository.BlobExists(resources.RT_CHUNK, chunk.ContentMAC) {
 			emitter.ChunkError(chunk.ContentMAC, ErrChunkMissing)
-			snap.checkCache.PutChunkStatus(chunk.ContentMAC, []byte(ErrChunkMissing.Error()))
+			snap.checkCache.PutChunkStatus(chunk.ContentMAC, fast, []byte(ErrChunkMissing.Error()))
 			return ErrChunkMissing
 		}
 		emitter.ChunkOk(chunk.ContentMAC)
-		snap.checkCache.PutChunkStatus(chunk.ContentMAC, []byte(""))
+		snap.checkCache.PutChunkStatus(chunk.ContentMAC, fast, []byte(""))
 		return nil
 	}
 
 	data, err := snap.repository.GetBlobBytes(resources.RT_CHUNK, chunk.ContentMAC)
 	if err != nil {
 		emitter.ChunkError(chunk.ContentMAC, ErrChunkMissing)
-		snap.checkCache.PutChunkStatus(chunk.ContentMAC, []byte(ErrChunkMissing.Error()))
+		snap.checkCache.PutChunkStatus(chunk.ContentMAC, fast, []byte(ErrChunkMissing.Error()))
 		return ErrChunkMissing
 	}
 
@@ -91,17 +91,17 @@ func checkChunk(snap *Snapshot, chunk *objects.Chunk, hasher hash.Hash, fast boo
 	mac := snap.repository.ComputeMAC(data)
 	if !bytes.Equal(mac[:], chunk.ContentMAC[:]) {
 		emitter.ChunkError(chunk.ContentMAC, ErrChunkCorrupted)
-		snap.checkCache.PutChunkStatus(chunk.ContentMAC, []byte(ErrChunkCorrupted.Error()))
+		snap.checkCache.PutChunkStatus(chunk.ContentMAC, fast, []byte(ErrChunkCorrupted.Error()))
 		return ErrChunkCorrupted
 	}
 
 	emitter.ChunkOk(chunk.ContentMAC)
-	snap.checkCache.PutChunkStatus(chunk.ContentMAC, []byte(""))
+	snap.checkCache.PutChunkStatus(chunk.ContentMAC, fast, []byte(""))
 	return nil
 }
 
 func checkObject(snap *Snapshot, fileEntry *vfs.Entry, fast bool, checkCtx *checkContext) error {
-	objectStatus, err := snap.checkCache.GetObjectStatus(fileEntry.Object)
+	objectStatus, err := snap.checkCache.GetObjectStatus(fileEntry.Object, fast)
 	if err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ func checkObject(snap *Snapshot, fileEntry *vfs.Entry, fast bool, checkCtx *chec
 	object, err := snap.LookupObject(fileEntry.Object)
 	if err != nil {
 		emmiter.ObjectError(fileEntry.Object, err)
-		snap.checkCache.PutObjectStatus(fileEntry.Object, []byte(ErrObjectMissing.Error()))
+		snap.checkCache.PutObjectStatus(fileEntry.Object, fast, []byte(ErrObjectMissing.Error()))
 		return ErrObjectMissing
 	}
 
@@ -137,24 +137,24 @@ func checkObject(snap *Snapshot, fileEntry *vfs.Entry, fast bool, checkCtx *chec
 
 	if failed {
 		emmiter.ObjectError(object.ContentMAC, ErrObjectCorrupted)
-		snap.checkCache.PutObjectStatus(fileEntry.Object, []byte(ErrObjectCorrupted.Error()))
+		snap.checkCache.PutObjectStatus(fileEntry.Object, fast, []byte(ErrObjectCorrupted.Error()))
 		return ErrObjectCorrupted
 	}
 
 	if !fast {
 		if !bytes.Equal(hasher.Sum(nil), object.ContentMAC[:]) {
 			emmiter.ObjectError(object.ContentMAC, ErrObjectCorrupted)
-			snap.checkCache.PutObjectStatus(fileEntry.Object, []byte(ErrObjectCorrupted.Error()))
+			snap.checkCache.PutObjectStatus(fileEntry.Object, fast, []byte(ErrObjectCorrupted.Error()))
 			return ErrObjectCorrupted
 		}
 	}
 	emmiter.ObjectOk(object.ContentMAC)
-	snap.checkCache.PutObjectStatus(fileEntry.Object, []byte(""))
+	snap.checkCache.PutObjectStatus(fileEntry.Object, fast, []byte(""))
 	return nil
 }
 func checkEntry(snap *Snapshot, opts *CheckOptions, entrypath string, e *vfs.Entry, wg *errgroup.Group, checkCtx *checkContext) error {
 	entryMAC := e.MAC
-	entryStatus, err := snap.checkCache.GetVFSEntryStatus(entryMAC)
+	entryStatus, err := snap.checkCache.GetVFSEntryStatus(entryMAC, opts.FastCheck)
 	if err != nil {
 		return err
 	}
@@ -184,19 +184,19 @@ func checkEntry(snap *Snapshot, opts *CheckOptions, entrypath string, e *vfs.Ent
 	if mode.IsDir() {
 		emitter.Directory(entrypath)
 		emitter.DirectoryOk(entrypath, e.FileInfo)
-		snap.checkCache.PutVFSEntryStatus(entryMAC, []byte(""))
+		snap.checkCache.PutVFSEntryStatus(entryMAC, opts.FastCheck, []byte(""))
 		return nil
 	}
 
 	if mode&os.ModeSymlink != 0 {
 		emitter.Symlink(entrypath)
 		emitter.SymlinkOk(entrypath)
-		snap.checkCache.PutVFSEntryStatus(entryMAC, []byte(""))
+		snap.checkCache.PutVFSEntryStatus(entryMAC, opts.FastCheck, []byte(""))
 		return nil
 	}
 
 	if !mode.IsRegular() {
-		snap.checkCache.PutVFSEntryStatus(entryMAC, []byte(""))
+		snap.checkCache.PutVFSEntryStatus(entryMAC, opts.FastCheck, []byte(""))
 		return nil
 	}
 
@@ -207,13 +207,13 @@ func checkEntry(snap *Snapshot, opts *CheckOptions, entrypath string, e *vfs.Ent
 		if err != nil {
 			emitter.FileError(entrypath, err)
 			checkCtx.errors.Add(1)
-			snap.checkCache.PutVFSEntryStatus(entryMAC, []byte(err.Error()))
+			snap.checkCache.PutVFSEntryStatus(entryMAC, opts.FastCheck, []byte(err.Error()))
 			return err
 		}
 
 		emitter.FileOk(entrypath, *e.Stat())
 		checkCtx.size.Add(uint64(e.Stat().Size()))
-		snap.checkCache.PutVFSEntryStatus(entryMAC, []byte(""))
+		snap.checkCache.PutVFSEntryStatus(entryMAC, opts.FastCheck, []byte(""))
 		return nil
 	})
 
@@ -233,7 +233,7 @@ func (snap *Snapshot) Check(pathname string, opts *CheckOptions) error {
 		emitter: emitter,
 	}
 
-	vfsStatus, err := snap.checkCache.GetVFSStatus(snap.Header.GetSource(0).VFS.Root)
+	vfsStatus, err := snap.checkCache.GetVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck)
 	if err != nil {
 		return err
 	}
@@ -337,25 +337,25 @@ func (snap *Snapshot) Check(pathname string, opts *CheckOptions) error {
 	wBytes := snap.repository.WBytes() - wBytesSaved
 
 	if err != nil {
-		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, []byte(err.Error()))
+		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck, []byte(err.Error()))
 		wg.Wait()
 
 		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
 		return err
 	}
 	if err := wg.Wait(); err != nil {
-		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, []byte(err.Error()))
+		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck, []byte(err.Error()))
 		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
 		return err
 	}
 	if failed {
-		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root,
+		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck,
 			[]byte(ErrRootCorrupted.Error()))
 		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
 		return ErrRootCorrupted
 	}
 
-	snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, []byte(""))
+	snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck, []byte(""))
 	emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
 
 	return nil

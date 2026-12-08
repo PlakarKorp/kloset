@@ -41,11 +41,11 @@ func TestCheckCache(t *testing.T) {
 		errData := []byte("test VFS error")
 
 		// Test PutVFSStatus
-		err := cache.PutVFSStatus(mac, errData)
+		err := cache.PutVFSStatus(mac, "/", false, errData)
 		require.NoError(t, err)
 
 		// Test GetVFSStatus
-		retrievedData, err := cache.GetVFSStatus(mac)
+		retrievedData, err := cache.GetVFSStatus(mac, "/", false)
 		require.NoError(t, err)
 		require.Equal(t, errData, retrievedData)
 	})
@@ -56,11 +56,11 @@ func TestCheckCache(t *testing.T) {
 		errData := []byte("test VFS entry error")
 
 		// Test PutVFSEntryStatus
-		err := cache.PutVFSEntryStatus(mac, errData)
+		err := cache.PutVFSEntryStatus(mac, false, errData)
 		require.NoError(t, err)
 
 		// Test GetVFSEntryStatus
-		retrievedData, err := cache.GetVFSEntryStatus(mac)
+		retrievedData, err := cache.GetVFSEntryStatus(mac, false)
 		require.NoError(t, err)
 		require.Equal(t, errData, retrievedData)
 	})
@@ -71,11 +71,11 @@ func TestCheckCache(t *testing.T) {
 		errData := []byte("test object error")
 
 		// Test PutObjectStatus
-		err := cache.PutObjectStatus(mac, errData)
+		err := cache.PutObjectStatus(mac, false, errData)
 		require.NoError(t, err)
 
 		// Test GetObjectStatus
-		retrievedData, err := cache.GetObjectStatus(mac)
+		retrievedData, err := cache.GetObjectStatus(mac, false)
 		require.NoError(t, err)
 		require.Equal(t, errData, retrievedData)
 	})
@@ -86,11 +86,11 @@ func TestCheckCache(t *testing.T) {
 		errData := []byte("test chunk error")
 
 		// Test PutChunkStatus
-		err := cache.PutChunkStatus(mac, errData)
+		err := cache.PutChunkStatus(mac, false, errData)
 		require.NoError(t, err)
 
 		// Test GetChunkStatus
-		retrievedData, err := cache.GetChunkStatus(mac)
+		retrievedData, err := cache.GetChunkStatus(mac, false)
 		require.NoError(t, err)
 		require.Equal(t, errData, retrievedData)
 	})
