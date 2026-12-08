@@ -1223,15 +1223,13 @@ func (r *Repository) GetObjectContent(obj *objects.Object, start int, maxSize ui
 		for i := start; i < len(obj.Chunks); i++ {
 			loc, exists, err := r.state.GetSubpartForBlob(resources.RT_CHUNK, obj.Chunks[i].ContentMAC)
 			if err != nil {
-				if !yield(nil, err) {
-					return
-				}
+				yield(nil, err)
+				return
 			}
 
 			if !exists {
-				if !yield(nil, ErrPackfileNotFound) {
-					return
-				}
+				yield(nil, ErrPackfileNotFound)
+				return
 			}
 
 			if currPackfile == objects.NilMac {
@@ -1249,9 +1247,8 @@ func (r *Repository) GetObjectContent(obj *objects.Object, start int, maxSize ui
 			if currPackfile != loc.Packfile || nextOffset != loc.Offset {
 				data, err := r.GetPackfileRange(state.Location{Packfile: currPackfile, Offset: offset, Length: size})
 				if err != nil {
-					if !yield(nil, err) {
-						return
-					}
+					yield(nil, err)
+					return
 				}
 
 				currentOffset := 0
@@ -1311,9 +1308,8 @@ func (r *Repository) GetObjectContent(obj *objects.Object, start int, maxSize ui
 		if leftOver {
 			data, err := r.GetPackfileRange(state.Location{Packfile: currPackfile, Offset: offset, Length: size})
 			if err != nil {
-				if !yield(nil, err) {
-					return
-				}
+				yield(nil, err)
+				return
 			}
 
 			currentOffset := 0
