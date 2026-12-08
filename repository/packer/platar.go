@@ -64,22 +64,14 @@ func (mgr *platarPackerManager) Run() error {
 				// Channel is buffered we need to drain, we can't close it
 				// to avoid a panic in Put.
 				for len(mgr.packerChan) > 0 {
-					pm, ok := <-mgr.packerChan
-					if !ok {
-						return nil
-					}
-
+					pm := <-mgr.packerChan
 					if err := pfile.WriteBlob(pm.Type, pm.Version, pm.MAC, pm.Data, uint32(pm.Flags)); err != nil {
 						return fmt.Errorf("failed to write blob: %w", err)
 					}
 				}
 
 				return nil
-			case pm, ok := <-mgr.packerChan:
-				if !ok {
-					return nil
-				}
-
+			case pm := <-mgr.packerChan:
 				if err := pfile.WriteBlob(pm.Type, pm.Version, pm.MAC, pm.Data, uint32(pm.Flags)); err != nil {
 					return fmt.Errorf("failed to write blob: %w", err)
 				}
