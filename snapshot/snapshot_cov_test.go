@@ -149,7 +149,7 @@ func TestExportSkipsEntriesBelowSymlink(t *testing.T) {
 			})
 
 			exp := newCovExporter(flags)
-			require.NoError(t, snap.Export(exp, "/", &snapshot.ExportOptions{}))
+			require.ErrorIs(t, snap.Export(exp, "/", &snapshot.ExportOptions{}), snapshot.ErrExportIncomplete)
 			require.Equal(t, map[string]string{"/real/ok.txt": "ok"}, exp.files)
 			require.Equal(t, map[string]string{"/real/link": "/etc"}, exp.links)
 		})

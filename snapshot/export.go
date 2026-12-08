@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	iofs "io/fs"
@@ -8,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PlakarKorp/integration-sdk/location"
@@ -62,6 +64,10 @@ type ExportOptions struct {
 	MaxWriteRate    int64
 }
 
+var ErrExportIncomplete = errors.New("export incomplete")
+
+// Export exports what it can below pathname and returns ErrExportIncomplete
+// if anything was left out.
 func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *ExportOptions) error {
 	emitter := snap.Emitter("export")
 	defer emitter.Close()
@@ -111,6 +117,15 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 	records := make(chan *connectors.Record, snap.AppContext().MaxConcurrency*2)
 	results := make(chan *connectors.Result, snap.AppContext().MaxConcurrency*2)
 
+	var (
+		walkErr error
+		failed  atomic.Uint64
+	)
+	pathError := func(pathname string, err error) {
+		failed.Add(1)
+		emitter.PathError(pathname, err)
+	}
+
 	// if there are pending items in the results channel when the
 	// Exporter exits, there's a chance we close the emitter while
 	// this is still running.  wait for it.
@@ -118,7 +133,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 	wg.Go(func() {
 		for ack := range results {
 			if ack.Err != nil {
-				emitter.PathError(ack.Record.Pathname, ack.Err)
+				pathError(ack.Record.Pathname, ack.Err)
 				if ack.Record.FileInfo.IsDir() {
 					emitter.DirectoryError(ack.Record.Pathname, ack.Err)
 				} else if ack.Record.FileInfo.Mode()&os.ModeSymlink != 0 {
@@ -167,7 +182,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			return pvfs.WalkDirpack(snap.AppContext(), pathname, walkOpts, fn)
 		}
 
-		walkdirFn(func(entrypath string, e *vfs.Entry, err error) error {
+		walkErr = walkdirFn(func(entrypath string, e *vfs.Entry, err error) error {
 			if i%1000 == 0 {
 				if err := snap.AppContext().Err(); err != nil {
 					return err
@@ -177,7 +192,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 
 			// a rejected entry arrives as (nil, err); skip it before deref.
 			if err != nil {
-				emitter.PathError(entrypath, err)
+				pathError(entrypath, err)
 				return nil
 			}
 
@@ -199,13 +214,13 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			emitter.Path(entrypath)
 
 			if !path.IsAbs(entrypath) {
-				emitter.PathError(entrypath, fmt.Errorf("snapshot entry has non-absolute path %q", entrypath))
+				pathError(entrypath, fmt.Errorf("snapshot entry has non-absolute path %q", entrypath))
 				return fmt.Errorf("snapshot entry has non-absolute path %q", entrypath)
 			}
 
 			if parent, ok := symlinkAncestor(symlinks, entrypath); ok {
 				err := fmt.Errorf("snapshot entry %q lies below symlink %q", entrypath, parent)
-				emitter.PathError(entrypath, err)
+				pathError(entrypath, err)
 				if e.FileInfo.IsDir() {
 					return iofs.SkipDir // skip the whole subtree
 				}
@@ -285,5 +300,19 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 
 	wg.Wait() // wait the events reporting before exiting.
 
-	return err
+	if err != nil {
+		return err
+	}
+
+	// the walk sets walkErr before closing records: read it after the drain.
+	for range records {
+		failed.Add(1)
+	}
+	if walkErr != nil {
+		return fmt.Errorf("%w: %w", ErrExportIncomplete, walkErr)
+	}
+	if n := failed.Load(); n > 0 {
+		return fmt.Errorf("%w: %d errors", ErrExportIncomplete, n)
+	}
+	return nil
 }
