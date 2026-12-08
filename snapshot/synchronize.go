@@ -142,8 +142,6 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 		src:    src,
 	}
 
-	srcSummary := src.Header.GetSource(0).Summary
-
 	// copy rather than alias the source header: the builder appends its own
 	// source to it, which must not leak into src
 	hdr := *src.Header
@@ -165,12 +163,20 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 	defer syncEmitter.Close()
 
 	// the total is known up front, so publish it like backup/export do.
+	var fileCount, dirCount, symlinkCount, totalSize uint64
+	for _, sv := range src.sourceViews {
+		summary := sv.Summary()
+		fileCount += summary.Directory.Files + summary.Below.Files
+		dirCount += summary.Directory.Directories + summary.Below.Directories
+		symlinkCount += summary.Directory.Symlinks + summary.Below.Symlinks
+		totalSize += summary.Directory.Size + summary.Below.Size
+	}
 	dst.emitter.FilesystemSummary(
-		srcSummary.Directory.Files+srcSummary.Below.Files,
-		srcSummary.Directory.Directories+srcSummary.Below.Directories,
-		srcSummary.Directory.Symlinks+srcSummary.Below.Symlinks,
+		fileCount,
+		dirCount,
+		symlinkCount,
 		0,
-		srcSummary.Directory.Size+srcSummary.Below.Size,
+		totalSize,
 	)
 
 	// dst.Import samples the destination side; the source repository's reads
@@ -189,11 +195,21 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 	}
 	srcSampler.Stop()
 
-	srcErrors := imp.src.Header.GetSource(0).Summary.Directory.Errors + imp.src.Header.GetSource(0).Summary.Below.Errors
-	nErrors := dst.Header.GetSource(0).Summary.Directory.Errors + dst.Header.GetSource(0).Summary.Below.Errors
-	if nErrors != srcErrors {
+	if len(imp.src.Header.Sources) != len(dst.Header.Sources) {
+		return fmt.Errorf("synchronization failed: source count mismatch")
+	}
+
+	var srcErrors, dstErrors uint64
+	for i := 0; i < len(imp.src.sourceViews); i++ {
+		srcSummary := imp.src.Header.GetSource(i).Summary
+		dstSummary := dst.Header.GetSource(i).Summary
+		srcErrors += srcSummary.Directory.Errors + srcSummary.Below.Errors
+		dstErrors += dstSummary.Directory.Errors + dstSummary.Below.Errors
+	}
+
+	if dstErrors != srcErrors {
 		dst.repository.PackerManager.Wait()
-		return fmt.Errorf("synchronization failed: source errors %d, destination errors %d", srcErrors, nErrors)
+		return fmt.Errorf("synchronization failed: source errors %d, destination errors %d", srcErrors, dstErrors)
 	}
 
 	if !dst.builderOptions.NoCommit {

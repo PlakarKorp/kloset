@@ -141,8 +141,17 @@ func TestDirpackRootMissing(t *testing.T) {
 	require.Error(t, err)
 	_, err = snap.FilesystemWithCache()
 	require.Error(t, err)
-	_, err = snap.ListPackfiles()
-	require.Error(t, err)
+	it, err := snap.ListPackfiles()
+	require.NoError(t, err)
+	var err2 error
+	for _, err := range it {
+		if err != nil {
+			err2 = err
+			break
+		}
+	}
+
+	require.Error(t, err2)
 }
 
 // Lost nodes of the error, xattr, content-type and summary trees are each
@@ -256,8 +265,7 @@ func TestMissingVFSEntry(t *testing.T) {
 	_, errs := listPackfiles(t, snap)
 	covErrorsContain(t, errs, "failed to resolve vfs entry")
 
-	it, err := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
 	var searchErr error
 	for _, err := range it {
 		if err != nil {
@@ -286,10 +294,7 @@ func TestSearchMimesMissingIndexNode(t *testing.T) {
 	}
 
 	snap = reload(t, repo, snap)
-	it, err := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
-	if err != nil {
-		return // refusing up front is fine too
-	}
+	it := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
 	var searchErr error
 	for _, err := range it {
 		if err != nil {
@@ -306,16 +311,14 @@ func TestSearchMimesCancelAndStop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	it, err := snap.Search(ctx, &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
-	require.NoError(t, err)
+	it := snap.Search(ctx, &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
 	var gotErr error
 	for _, err := range it {
 		gotErr = err
 	}
 	require.ErrorIs(t, gotErr, context.Canceled)
 
-	it, err = snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
-	require.NoError(t, err)
+	it = snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
 	n := 0
 	for _, err := range it {
 		require.NoError(t, err)
@@ -515,8 +518,11 @@ func TestVFSRootMissing(t *testing.T) {
 	snap = reload(t, repo, snap)
 	require.Error(t, snap.Export(newCovExporter(0), "/", &snapshot.ExportOptions{}))
 	snap = reload(t, repo, snap)
-	_, err = snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true})
-	require.Error(t, err)
+	it := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true})
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.Error(t, err)
+	}
 }
 
 // A search by mime type on a snapshot whose content-type index is lost fails.
@@ -528,8 +534,17 @@ func TestSearchMimesMissingIndexRoot(t *testing.T) {
 	require.NoError(t, repo.DeletePackfile(packfileOf(t, repo, resources.RT_BTREE_ROOT, root)))
 
 	snap = reload(t, repo, snap)
-	_, err := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
-	require.Error(t, err)
+	it := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.Error(t, err)
+	}
+
+	it = snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true})
+	require.NotNil(t, it)
+	for _, err := range it {
+		require.NoError(t, err)
+	}
 }
 
 // Snapshots made before the optional indexes existed still open, search (by
@@ -551,8 +566,7 @@ func TestSnapshotWithoutIndexes(t *testing.T) {
 
 	require.Equal(t, "text file number 2", covReadFile(t, snap, "/d2/f.txt"))
 
-	it, err := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
-	require.NoError(t, err)
+	it := snap.Search(context.Background(), &snapshot.SearchOpts{Recursive: true, Mimes: []string{"text/plain"}})
 	var found []string
 	for e, err := range it {
 		require.NoError(t, err)
