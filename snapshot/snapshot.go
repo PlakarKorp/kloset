@@ -90,9 +90,11 @@ func GetSnapshot(repo *repository.Repository, Identifier objects.MAC) (*header.H
 		if snapshotBytes, err := cache.GetSnapshot(Identifier); err == nil {
 			if snapshotBytes != nil {
 				hdr, err := header.NewFromBytes(snapshotBytes)
-				if err == nil {
+				if err == nil && hdr.Identifier == Identifier {
 					return hdr, true, nil
 				}
+				// undecodable or another snapshot's header: drop it, ask the store
+				_ = cache.DelSnapshot(Identifier)
 			}
 		}
 	}
@@ -113,6 +115,12 @@ func GetSnapshot(repo *repository.Repository, Identifier objects.MAC) (*header.H
 	hdr, err := header.NewFromBytes(buffer)
 	if err != nil {
 		return nil, false, err
+	}
+
+	// headers are stored under the snapshot identifier, not under their own
+	// MAC: the repository cannot tell one moved into another's slot
+	if hdr.Identifier != Identifier {
+		return nil, false, fmt.Errorf("snapshot %x holds the header of snapshot %x: %w", Identifier, hdr.Identifier, repository.ErrBlobCorrupted)
 	}
 
 	if cache != nil {

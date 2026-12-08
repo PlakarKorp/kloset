@@ -1,15 +1,19 @@
 package snapshot_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/encryption/keypair"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
+	"github.com/PlakarKorp/kloset/repository/state"
 	"github.com/PlakarKorp/kloset/resources"
 	"github.com/PlakarKorp/kloset/snapshot"
 	"github.com/PlakarKorp/kloset/snapshot/header"
@@ -347,6 +351,123 @@ func TestGetSnapshotCacheMissAndGarbage(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, cached)
 	require.Equal(t, id, hdr.Identifier)
+}
+
+// covSwapHeader overwrites the stored header of snapshot to with the one of
+// snapshot from, in place in its packfile, as someone with write access to
+// the store and no key could. Each blob is encoded on its own, so the moved
+// bytes still decode.
+func covSwapHeader(t *testing.T, repo *repository.Repository, from, to objects.MAC) {
+	t.Helper()
+
+	locs := make(map[objects.MAC]state.Location)
+	for de, err := range repo.ListBlobs(resources.RT_SNAPSHOT) {
+		require.NoError(t, err)
+		locs[de.Blob] = de.Location
+	}
+	require.Contains(t, locs, from)
+	require.Contains(t, locs, to)
+	require.Equal(t, locs[from].Length, locs[to].Length)
+
+	ctx := context.Background()
+	store := repo.Store()
+	read := func(packfile objects.MAC) []byte {
+		rd, err := store.Get(ctx, storage.StorageResourcePackfile, 0, packfile, nil)
+		require.NoError(t, err)
+		defer rd.Close()
+		raw, err := io.ReadAll(rd)
+		require.NoError(t, err)
+		return raw
+	}
+	blob := func(raw []byte, loc state.Location) []byte {
+		return raw[uint64(storage.STORAGE_HEADER_SIZE)+loc.Offset:][:loc.Length]
+	}
+
+	raw := read(locs[to].Packfile)
+	copy(blob(raw, locs[to]), blob(read(locs[from].Packfile), locs[from]))
+
+	require.NoError(t, store.Delete(ctx, storage.StorageResourcePackfile, 0, locs[to].Packfile))
+	_, err := store.Put(ctx, storage.StorageResourcePackfile, 0, locs[to].Packfile, bytes.NewReader(raw))
+	require.NoError(t, err)
+}
+
+// A header is stored under the snapshot identifier, not under its own MAC:
+// the one of another snapshot, found in the store or in the cache, must not
+// be loaded in its place.
+func TestLoadRejectsHeaderOfAnotherSnapshot(t *testing.T) {
+	t.Parallel()
+	passphrase := []byte("secret")
+	for name, pass := range map[string]*[]byte{"plaintext": nil, "encrypted": &passphrase} {
+		t.Run(name, func(t *testing.T) {
+			repo := ptesting.GenerateRepository(t, nil, nil, pass)
+			files := []ptesting.MockFile{ptesting.NewMockDir("/")}
+			a := ptesting.GenerateSnapshot(t, repo, files).Header.Identifier
+			b := ptesting.GenerateSnapshot(t, repo, files).Header.Identifier
+			require.NotEqual(t, a, b)
+
+			cache, err := repo.AppContext().GetCache().Repository(repo.Configuration().RepositoryID)
+			require.NoError(t, err)
+			hdrA, err := cache.GetSnapshot(a)
+			require.NoError(t, err)
+			require.NotNil(t, hdrA)
+
+			requireNotCached := func(t *testing.T) {
+				t.Helper()
+				cached, err := cache.GetSnapshot(b)
+				require.NoError(t, err)
+				require.Nil(t, cached, "the header of another snapshot is cached")
+			}
+
+			// the steps share the repository and run in order: the store is
+			// untouched until covSwapHeader.
+			t.Run("untouched", func(t *testing.T) {
+				for _, id := range []objects.MAC{a, b} {
+					require.NoError(t, cache.DelSnapshot(id))
+					snap, err := snapshot.Load(repo, id)
+					require.NoError(t, err)
+					require.Equal(t, id, snap.Header.Identifier)
+				}
+			})
+
+			// the store still holds the right header: it is served, and
+			// replaces the cached one.
+			t.Run("cache", func(t *testing.T) {
+				require.NoError(t, cache.PutSnapshot(b, hdrA))
+
+				hdr, cached, err := snapshot.GetSnapshot(repo, b)
+				require.NoError(t, err)
+				require.False(t, cached)
+				require.Equal(t, b, hdr.Identifier)
+
+				hdr, cached, err = snapshot.GetSnapshot(repo, b)
+				require.NoError(t, err)
+				require.True(t, cached)
+				require.Equal(t, b, hdr.Identifier)
+			})
+
+			covSwapHeader(t, repo, a, b)
+
+			t.Run("store, cold cache", func(t *testing.T) {
+				require.NoError(t, cache.DelSnapshot(b))
+
+				_, err := snapshot.Load(repo, b)
+				require.ErrorIs(t, err, repository.ErrBlobCorrupted)
+				requireNotCached(t)
+
+				snap, err := snapshot.Load(repo, a)
+				require.NoError(t, err)
+				require.Equal(t, a, snap.Header.Identifier)
+			})
+
+			t.Run("store and cache", func(t *testing.T) {
+				require.NoError(t, cache.PutSnapshot(b, hdrA))
+
+				_, err := snapshot.Load(repo, b)
+				require.ErrorIs(t, err, repository.ErrBlobCorrupted)
+				requireNotCached(t)
+			})
+		})
+	}
 }
 
 // Dup makes an independent, loadable copy of a snapshot.
