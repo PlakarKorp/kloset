@@ -2,6 +2,8 @@ package locate_test
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -397,6 +399,49 @@ func TestLocateOptionsEmpty(t *testing.T) {
 		}
 		require.False(t, lo.Empty())
 	})
+}
+
+// Sets each field of LocateOptions in turn, nested ones included, so that a
+// field added later without updating Empty() makes this test fail.
+func TestLocateOptionsEmptyEveryField(t *testing.T) {
+	timeType := reflect.TypeFor[time.Time]()
+
+	var walk func(t *testing.T, typ reflect.Type, index []int)
+	walk = func(t *testing.T, typ reflect.Type, index []int) {
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			fieldIndex := append(slices.Clone(index), i)
+
+			if field.Type.Kind() == reflect.Struct && field.Type != timeType {
+				t.Run(field.Name, func(t *testing.T) { walk(t, field.Type, fieldIndex) })
+				continue
+			}
+
+			t.Run(field.Name, func(t *testing.T) {
+				lo := &loc.LocateOptions{}
+				value := reflect.ValueOf(lo).Elem().FieldByIndex(fieldIndex)
+
+				switch {
+				case field.Type == timeType:
+					value.Set(reflect.ValueOf(time.Date(2025, time.August, 28, 0, 0, 0, 0, time.UTC)))
+				case field.Type.Kind() == reflect.String:
+					value.SetString("x")
+				case field.Type.Kind() == reflect.Bool:
+					value.SetBool(true)
+				case field.Type.Kind() == reflect.Int:
+					value.SetInt(1)
+				case field.Type.Kind() == reflect.Slice:
+					value.Set(reflect.MakeSlice(field.Type, 1, 1))
+				default:
+					t.Fatalf("no non-default value for type %s, add one to this test", field.Type)
+				}
+
+				require.False(t, lo.Empty())
+			})
+		}
+	}
+
+	walk(t, reflect.TypeFor[loc.LocateOptions](), nil)
 }
 
 func TestItemFiltersHasTag(t *testing.T) {
