@@ -51,7 +51,6 @@ func LogicalSize(repo *repository.Repository) (int, int64, error) {
 			continue
 		}
 		nSnapshots++
-		var totalSize int64
 		for _, sv := range snap.sourceViews {
 			totalSize += int64(sv.LogicalSize())
 		}
