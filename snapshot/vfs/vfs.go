@@ -7,6 +7,7 @@ import (
 	"iter"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sync/singleflight"
@@ -135,7 +136,34 @@ func NewFilesystem(repo *repository.Repository, root, xattrs, errors objects.MAC
 
 // PrefetchWindow is the number of records the backup warm stage batches
 // before calling PrefetchDirs.
-const PrefetchWindow = 2048
+var prefetchWindow = 0
+
+const prefetchWindowDefault = 2048
+const prefetchWindowMin = 4
+const prefetchWindowMax = 4096
+
+func getPrefetchWindow() int {
+	v := os.Getenv("KLOSET_SNAPSHOT_VFS_PREFETCH_WINDOW")
+	if v == "" {
+		return prefetchWindowDefault
+	}
+
+	r, err := strconv.Atoi(v)
+	if err != nil {
+		return prefetchWindowDefault
+	}
+
+	r = min(r, prefetchWindowMax)
+	r = max(r, prefetchWindowMin)
+	return r
+}
+
+func GetPrefetchWindow() int {
+	if prefetchWindow == 0 {
+		prefetchWindow = getPrefetchWindow()
+	}
+	return prefetchWindow
+}
 
 // XXX - until we do refacto to remove object resolve from ResolveEntry, ONLY CALL IN SUBCOMMAND BACKUP
 func NewFilesystemWithCache(repo *repository.Repository, root, xattrs, errors objects.MAC, dirpackidx *btree.BTree[string, objects.MAC, objects.MAC]) (*Filesystem, error) {
@@ -145,7 +173,7 @@ func NewFilesystemWithCache(repo *repository.Repository, root, xattrs, errors ob
 	}
 	// Up to three windows are live in the warm stage at once: one being
 	// consumed, one queued in the ready channel and one being warmed.
-	fs.dirpackCache = lru.New[string, map[string]*Entry](3*PrefetchWindow, nil)
+	fs.dirpackCache = lru.New[string, map[string]*Entry](3*GetPrefetchWindow(), nil)
 
 	return fs, nil
 }
