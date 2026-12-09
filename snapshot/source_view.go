@@ -6,6 +6,7 @@ import (
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
 	"github.com/PlakarKorp/kloset/resources"
+	"github.com/PlakarKorp/kloset/snapshot/header"
 	"github.com/PlakarKorp/kloset/snapshot/vfs"
 )
 
@@ -232,4 +233,12 @@ func (sv *SourceView) Summary() vfs.Summary {
 
 func (sv *SourceView) LogicalSize() int64 {
 	return int64(sv.Summary().Directory.Size + sv.Summary().Below.Size)
+}
+
+func (sv *SourceView) Index() int {
+	return sv.sourceIndex
+}
+
+func (sv *SourceView) Header() header.Source {
+	return *sv.snapshot.Header.GetSource(sv.sourceIndex)
 }
