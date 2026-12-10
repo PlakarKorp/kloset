@@ -1,15 +1,12 @@
 package packer
 
 import (
-	"context"
 	"fmt"
 	"hash"
 	"io"
 	"runtime"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/PlakarKorp/kloset/caching"
 	"github.com/PlakarKorp/kloset/connectors/storage"
@@ -22,7 +19,7 @@ import (
 type platarPackerManager struct {
 	packingCache *caching.PackingCache
 
-	packerChan     chan interface{}
+	packerChan     chan *PackerMsg
 	packerChanDone chan struct{}
 
 	closing   chan struct{}
@@ -46,7 +43,7 @@ func NewPlatarPackerManager(ctx *kcontext.KContext, storageConfiguration *storag
 
 	return &platarPackerManager{
 		packingCache:   cache,
-		packerChan:     make(chan interface{}, runtime.NumCPU()*2+1),
+		packerChan:     make(chan *PackerMsg, runtime.NumCPU()*2+1),
 		packerChanDone: make(chan struct{}),
 		closing:        make(chan struct{}),
 		storageConf:    storageConfiguration,
@@ -58,59 +55,37 @@ func NewPlatarPackerManager(ctx *kcontext.KContext, storageConfiguration *storag
 }
 
 func (mgr *platarPackerManager) Run() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	pfile := NewPackWriter(mgr.flush, mgr.encodingFunc, mgr.hashFactory, mgr.packingCache)
-	workerGroup, workerCtx := errgroup.WithContext(ctx)
-	for i := 0; i < 1; i++ {
-		workerGroup.Go(func() error {
-			for {
-				select {
-				case <-workerCtx.Done():
-					return workerCtx.Err()
-				case <-mgr.closing:
-					// Channel is buffered we need to drain, we can't close it
-					// to avoid a panic in Put.
-					for len(mgr.packerChan) > 0 {
-						msg := <-mgr.packerChan
-						pm, ok := msg.(*PackerMsg)
-						if !ok {
-							return fmt.Errorf("unexpected message type")
-						}
 
-						if err := pfile.WriteBlob(pm.Type, pm.Version, pm.MAC, pm.Data, uint32(pm.Flags)); err != nil {
-							return fmt.Errorf("failed to write blob: %w", err)
-						}
-					}
-
-					return nil
-				case msg, ok := <-mgr.packerChan:
-					if !ok {
-						return nil
-					}
-
-					pm, ok := msg.(*PackerMsg)
-					if !ok {
-						return fmt.Errorf("unexpected message type")
-					}
-
+	work := func() error {
+		for {
+			select {
+			case <-mgr.closing:
+				// Channel is buffered we need to drain, we can't close it
+				// to avoid a panic in Put.
+				for len(mgr.packerChan) > 0 {
+					pm := <-mgr.packerChan
 					if err := pfile.WriteBlob(pm.Type, pm.Version, pm.MAC, pm.Data, uint32(pm.Flags)); err != nil {
 						return fmt.Errorf("failed to write blob: %w", err)
 					}
 				}
+
+				return nil
+			case pm := <-mgr.packerChan:
+				if err := pfile.WriteBlob(pm.Type, pm.Version, pm.MAC, pm.Data, uint32(pm.Flags)); err != nil {
+					return fmt.Errorf("failed to write blob: %w", err)
+				}
 			}
-		})
+		}
 	}
 
-	// Wait for workers to finish.
-	if err := workerGroup.Wait(); err != nil {
-		mgr.appCtx.GetLogger().Error("Worker group error: %s", err)
-		cancel() // Propagate cancellation.
+	err := work()
+	if err != nil {
+		mgr.appCtx.GetLogger().Error("platar error: %s", err)
 		mgr.appCtx.Cancel(err)
 	}
 
-	err := pfile.Finalize()
+	err = pfile.Finalize()
 
 	// Signal completion.
 	mgr.packerChanDone <- struct{}{}
