@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/PlakarKorp/integration-sdk/location"
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/connectors/exporter"
+	"github.com/PlakarKorp/kloset/events"
 	"github.com/PlakarKorp/kloset/iostat"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/snapshot/vfs"
@@ -64,11 +66,29 @@ type ExportOptions struct {
 	MaxWriteRate    int64
 }
 
+type SourceExportTarget struct {
+	SourceIndex int
+	Exporter    exporter.Exporter
+	Pathname    string
+}
+
 var ErrExportIncomplete = errors.New("export incomplete")
 
 // Export exports what it can below pathname and returns ErrExportIncomplete
 // if anything was left out.
 func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *ExportOptions) error {
+	var targets []SourceExportTarget
+	for i := range snap.sourceViews {
+		targets = append(targets, SourceExportTarget{
+			SourceIndex: i,
+			Exporter:    exp,
+			Pathname:    pathname,
+		})
+	}
+	return snap.ExportTargets(targets, opts)
+}
+
+func (snap *Snapshot) ExportTargets(targets []SourceExportTarget, opts *ExportOptions) error {
 	emitter := snap.Emitter("export")
 	defer emitter.Close()
 
@@ -85,21 +105,55 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 		throttler = throttle.NewThrottler(0, opts.MaxWriteRate)
 	}
 
-	// these are wrong and need to be actually computed from the
-	// entry that we're about to walk.  keeping for now for
-	// simplicity.
 	var fileCount, dirCount, symlinkCount, totalSize uint64
-	for _, sv := range snap.sourceViews {
-		summary := sv.Summary()
+	for _, target := range targets {
+		if target.SourceIndex < 0 || target.SourceIndex >= len(snap.sourceViews) {
+			return fmt.Errorf("snapshot has no source at index %d", target.SourceIndex)
+		}
+		sv := snap.sourceViews[target.SourceIndex]
+		svfs, err := sv.Filesystem()
+		if err != nil {
+			return err
+		}
+		vfsEntry, err := svfs.GetEntry(target.Pathname)
+		if errors.Is(err, iofs.ErrNotExist) {
+			return fmt.Errorf("%s is missing in source %d in snapshot %s: %w", target.Pathname, target.SourceIndex, hex.EncodeToString(snap.Header.GetIndexShortID()), os.ErrNotExist)
+		} else if err != nil {
+			return err
+		}
+		if !vfsEntry.IsDir() {
+			fileCount++
+			dirCount++ // account for the "/" directory holding the file to export
+			totalSize += uint64(vfsEntry.Size())
+			continue
+		}
+		summary, err := sv.SummaryFor(vfsEntry)
+		if err != nil {
+			return err
+		}
 		fileCount += summary.Directory.Files + summary.Below.Files
-		dirCount += summary.Directory.Directories + summary.Below.Directories - uint64(len(strings.Split(pathname, "/"))-2)
+		dirCount += summary.Directory.Directories + summary.Below.Directories + 1
 		symlinkCount += summary.Directory.Symlinks + summary.Below.Symlinks
 		totalSize += summary.Directory.Size + summary.Below.Size
 	}
 
 	emitter.FilesystemSummary(fileCount, dirCount, symlinkCount, 0, totalSize)
 
-	pvfs, err := snap.Filesystem()
+	var incompleteErrors error
+	for _, target := range targets {
+		sv := snap.sourceViews[target.SourceIndex]
+		err := sv.export(target.Exporter, target.Pathname, emitter, throttler)
+		if errors.Is(err, ErrExportIncomplete) {
+			incompleteErrors = errors.Join(incompleteErrors, fmt.Errorf("source %d: %w", target.SourceIndex, err))
+		} else if err != nil {
+			return err
+		}
+	}
+	return incompleteErrors
+}
+
+func (sv *SourceView) export(exp exporter.Exporter, pathname string, emitter *events.Emitter, throttler *throttle.Throttler) error {
+	pvfs, err := sv.Filesystem()
 	if err != nil {
 		return err
 	}
@@ -118,8 +172,8 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 		}
 	}
 
-	records := make(chan *connectors.Record, snap.AppContext().MaxConcurrency*2)
-	results := make(chan *connectors.Result, snap.AppContext().MaxConcurrency*2)
+	records := make(chan *connectors.Record, sv.snapshot.AppContext().MaxConcurrency*2)
+	results := make(chan *connectors.Result, sv.snapshot.AppContext().MaxConcurrency*2)
 
 	var (
 		walkErr error
@@ -183,12 +237,12 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			}
 
 			walkOpts := &vfs.WalkDirpackOpts{ResolveObjects: true}
-			return pvfs.WalkDirpack(snap.AppContext(), pathname, walkOpts, fn)
+			return pvfs.WalkDirpack(sv.snapshot.AppContext(), pathname, walkOpts, fn)
 		}
 
 		walkErr = walkdirFn(func(entrypath string, e *vfs.Entry, err error) error {
 			if i%1000 == 0 {
-				if err := snap.AppContext().Err(); err != nil {
+				if err := sv.snapshot.AppContext().Err(); err != nil {
 					return err
 				}
 			}
@@ -249,11 +303,11 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 					}
 					var rd io.ReadCloser = f
 					if isRegular {
-						rd = newCountingReadCloser(rd, snap.repository.ExportStats.GetWriteSpan())
+						rd = newCountingReadCloser(rd, sv.snapshot.repository.ExportStats.GetWriteSpan())
 					}
 
 					if throttler != nil {
-						rd = throttler.WriteFromReadCloser(snap.AppContext(), rd)
+						rd = throttler.WriteFromReadCloser(sv.snapshot.AppContext(), rd)
 					}
 					return rd, nil
 				})
@@ -273,7 +327,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			i := 0
 			for xattriter.Next() {
 				if i%1024 == 0 {
-					if err := snap.AppContext().Err(); err != nil {
+					if err := sv.snapshot.AppContext().Err(); err != nil {
 						break
 					}
 				}
@@ -286,21 +340,21 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 				}
 				records <- connectors.NewXattr(xattr.Path, xattr.Name, xattr.Type,
 					func() (io.ReadCloser, error) {
-						return io.NopCloser(vfs.NewObjectReader(snap.repository, xattr.ResolvedObject, xattr.Size, -1)), nil
+						return io.NopCloser(vfs.NewObjectReader(sv.snapshot.repository, xattr.ResolvedObject, xattr.Size, -1)), nil
 					})
 			}
 		}
 	}()
 
 	var (
-		sctx = snap.Header.GetSource(0).Context
+		sctx = sv.snapshot.Header.GetSource(sv.Index()).Context
 		meta = make(map[string]string, len(sctx))
 	)
 	for i := range sctx {
 		meta[sctx[i].Key] = sctx[i].Value
 	}
 
-	err = exp.Export(snap.AppContext(), meta, records, results)
+	err = exp.Export(sv.snapshot.AppContext(), meta, records, results)
 
 	wg.Wait() // wait the events reporting before exiting.
 
