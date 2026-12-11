@@ -1,10 +1,15 @@
 package repository_test
 
 import (
+	"errors"
+	"io"
+	"math"
 	"strings"
 	"testing"
 
+	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
+	"github.com/PlakarKorp/kloset/repository"
 	ptesting "github.com/PlakarKorp/kloset/testing"
 	"github.com/stretchr/testify/require"
 )
@@ -107,4 +112,58 @@ func TestGetObjectContentMissingBlob(t *testing.T) {
 		return
 	}
 	t.Fatalf("expected at least one error from GetObjectContent")
+}
+
+// TestGetObjectContentStopsOnError keeps ranging after an error, the way a
+// caller that does not break would.
+func TestGetObjectContentStopsOnError(t *testing.T) {
+	repo, store := newHookRepository(t)
+	snap := ptesting.GenerateSnapshot(t, repo, []ptesting.MockFile{
+		ptesting.NewMockDir("/"),
+		ptesting.NewMockFile("/a.txt", 0644, strings.Repeat("A", 4096)),
+	})
+	require.NotNil(t, snap)
+
+	fs, err := snap.Filesystem()
+	require.NoError(t, err)
+	entry, err := fs.GetEntry("/a.txt")
+	require.NoError(t, err)
+	require.NotNil(t, entry.ResolvedObject)
+	require.Len(t, entry.ResolvedObject.Chunks, 1)
+
+	chunk := entry.ResolvedObject.Chunks[0]
+	unknown := objects.Chunk{ContentMAC: objects.MAC{0xDE, 0xAD}, Length: 16}
+	errGet := errors.New("injected get failure")
+	store.get = func(res storage.StorageResource, mac objects.MAC) (io.ReadCloser, error, bool) {
+		if res != storage.StorageResourcePackfile {
+			return nil, nil, false
+		}
+		return nil, errGet, true
+	}
+
+	tests := []struct {
+		name   string
+		chunks []objects.Chunk
+		want   error
+	}{
+		{"last range unreadable", []objects.Chunk{chunk}, errGet},
+		// The same chunk twice is two ranges: the second does not follow the first.
+		{"earlier range unreadable", []objects.Chunk{chunk, chunk}, errGet},
+		{"unknown chunk", []objects.Chunk{chunk, unknown, chunk}, repository.ErrPackfileNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var errs []error
+			var last error
+			for _, err := range repo.GetObjectContent(&objects.Object{Chunks: tc.chunks}, 0, math.MaxUint32) {
+				last = err
+				if err != nil {
+					errs = append(errs, err)
+				}
+			}
+			require.Len(t, errs, 1)
+			require.ErrorIs(t, errs[0], tc.want)
+			require.ErrorIs(t, last, tc.want)
+		})
+	}
 }
