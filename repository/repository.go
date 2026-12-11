@@ -45,6 +45,7 @@ var (
 	ErrBlobTooLarge     = errors.New("blob exceeds its size limit")
 	ErrBlobCorrupted    = errors.New("blob corrupted")
 	ErrNotReadable      = errors.New("repository is not readable")
+	ErrShortRead        = errors.New("short read")
 )
 
 // HasherPool pools hash.Hash instances
@@ -1105,6 +1106,10 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 		span.Add(int64(n))
 	}
 	rd.Close()
+	// not %w: callers take any EOF, wrapped or not, for the end of their data
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("packfile %x at %d: %w: %v", loc.Packfile, loc.Offset, ErrShortRead, err)
+	}
 	if err != nil {
 		return nil, err
 	}
