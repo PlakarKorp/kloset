@@ -1,6 +1,9 @@
 package caching_test
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/PlakarKorp/kloset/btree"
@@ -69,3 +72,35 @@ func TestSQLiteDBStoreClose(t *testing.T) {
 	require.NoError(t, store.Close())
 }
 
+func TestSQLiteDBStorePutKeepsWALBounded(t *testing.T) {
+	dir := t.TempDir()
+	store, err := caching.NewSQLiteDBStore[string, []byte](dir, "wal.db")
+	require.NoError(t, err)
+	defer store.Close()
+
+	node := &btree.Node[string, int, []byte]{}
+	for i := 0; i < 50; i++ {
+		node.Keys = append(node.Keys, fmt.Sprintf("/some/directory/file%04d", i))
+		node.Values = append(node.Values, make([]byte, 400))
+	}
+
+	// About 45MB of nodes, ten times the WAL size at which SQLite
+	// checkpoints by default.
+	var ids []int
+	for i := 0; i < 2000; i++ {
+		node.Values[0] = []byte(fmt.Sprint(i))
+		id, err := store.Put(node)
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
+
+	st, err := os.Stat(filepath.Join(dir, "wal.db-wal"))
+	require.NoError(t, err)
+	require.Less(t, st.Size(), int64(16<<20), "WAL is not checkpointed")
+
+	for i, id := range ids {
+		got, err := store.Get(id)
+		require.NoError(t, err)
+		require.Equal(t, []byte(fmt.Sprint(i)), got.Values[0])
+	}
+}
