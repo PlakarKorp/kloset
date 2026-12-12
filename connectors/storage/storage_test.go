@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -244,17 +245,62 @@ func TestNewConfigurationFromBytes(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	t.Run("Fails_IfKDFParamsInvalid", func(t *testing.T) {
-		cfg := storage.NewConfiguration()
-		cfg.Encryption.KDFParams.Argon2idParams = nil
+	chunkSize := func(size int) func(*storage.Configuration) {
+		return func(c *storage.Configuration) { c.Encryption.ChunkSize = size }
+	}
+	chunkingSizes := func(algorithm string, minSize, normalSize, maxSize uint32) func(*storage.Configuration) {
+		return func(c *storage.Configuration) {
+			c.Chunking = chunking.Configuration{Algorithm: algorithm, MinSize: minSize, NormalSize: normalSize, MaxSize: maxSize}
+		}
+	}
+	const kib, mib = 1024, 1024 * 1024
 
-		data, err := cfg.ToBytes()
-		require.NoError(t, err)
+	validation := []struct {
+		name   string
+		tweak  func(*storage.Configuration)
+		reason string // empty when the configuration must parse
+	}{
+		{"Fails_IfKDFParamsInvalid", func(c *storage.Configuration) { c.Encryption.KDFParams.Argon2idParams = nil }, "missing ARGON2ID parameters"},
 
-		decoded, err := storage.NewConfigurationFromBytes(versioning.Version(1), data)
-		require.Nil(t, decoded)
-		require.Error(t, err)
-	})
+		{"Fails_IfHashingAlgorithmUnknown", func(c *storage.Configuration) { c.Hashing.Algorithm = "Alle" }, "unknown hashing algorithm: Alle"},
+		{"Fails_IfHashingAlgorithmUnknown_Unencrypted", func(c *storage.Configuration) { c.Encryption, c.Hashing.Algorithm = nil, "" }, "unknown hashing algorithm"},
+		{"Accepts_HashingSHA256", func(c *storage.Configuration) { c.Hashing.Algorithm = "SHA256" }, ""},
+
+		{"Fails_IfEncryptionChunkSizeNegative", chunkSize(-1), "chunk size -1"},
+		{"Fails_IfEncryptionChunkSizeZero", chunkSize(0), "chunk size 0"},
+		{"Fails_IfEncryptionChunkSizeAboveCap", chunkSize(256*kib + 1), "chunk size 262145"},
+		{"Accepts_EncryptionChunkSizeAtCap", chunkSize(256 * kib), ""},
+		{"Accepts_EncryptionChunkSizeOfOne", chunkSize(1), ""},
+
+		{"Fails_IfChunkingMinSizeAboveCap", chunkingSizes("fastcdc-v1.0.0", 2*mib+1, 4*mib, 32*mib), "min size 2097153"},
+		{"Fails_IfChunkingNormalSizeAboveCap", chunkingSizes("fastcdc-v1.0.0", 2*mib, 4*mib+1, 32*mib), "normal size 4194305"},
+		{"Fails_IfChunkingMaxSizeAboveCap", chunkingSizes("fastcdc-v1.0.0", 2*mib, 4*mib, 32*mib+1), "max size 33554433"},
+		{"Fails_IfChunkingMaxSizeHuge", chunkingSizes("fastcdc-v1.0.0", 512*kib, 1*mib, math.MaxUint32), "max size 4294967295"},
+		{"Accepts_ChunkingAtCaps", chunkingSizes("fastcdc-v1.0.0", 2*mib, 4*mib, 32*mib), ""},
+		{"Accepts_ChunkingZeros", chunkingSizes("fastcdc-v1.0.0", 0, 0, 0), ""},
+		{"Accepts_ChunkingFormerDefaults", chunkingSizes("FASTCDC", 64*kib, 1*mib, 4*mib), ""},
+	}
+
+	for _, tc := range validation {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := storage.NewConfiguration()
+			tc.tweak(cfg)
+
+			data, err := cfg.ToBytes()
+			require.NoError(t, err)
+
+			decoded, err := storage.NewConfigurationFromBytes(versioning.Version(1), data)
+			if tc.reason == "" {
+				require.NoError(t, err)
+				require.Equal(t, cfg.Hashing, decoded.Hashing)
+				require.Equal(t, cfg.Chunking, decoded.Chunking)
+				require.Equal(t, cfg.Encryption, decoded.Encryption)
+				return
+			}
+			require.Nil(t, decoded)
+			require.ErrorContains(t, err, tc.reason)
+		})
+	}
 }
 
 func TestNewConfigurationFromWrappedBytes(t *testing.T) {
