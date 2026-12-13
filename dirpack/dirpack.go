@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"iter"
 	"math"
 
 	"github.com/PlakarKorp/kloset/objects"
@@ -63,4 +64,72 @@ func (w *Writer) Write(typ Type, payload []byte, mac objects.MAC) error {
 	}
 	_, err := w.w.Write(mac[:])
 	return err
+}
+
+// Record is one frame of a dirpack.
+type Record struct {
+	Type    Type
+	Payload []byte
+	MAC     objects.MAC
+}
+
+// Reader reads dirpack frames from an underlying io.Reader.
+type Reader struct {
+	r io.Reader
+}
+
+// NewReader returns a Reader that reads frames from r.
+func NewReader(r io.Reader) *Reader {
+	return &Reader{r: r}
+}
+
+// All iterates the records until the end of the stream.  It stops on
+// the first error; yields io.ErrUnexpectedEOF if a stream ends inside
+// a frame.
+func (r *Reader) All() iter.Seq2[Record, error] {
+	return func(yield func(Record, error) bool) {
+		for {
+			rec, err := r.next()
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if !yield(rec, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (r *Reader) next() (Record, error) {
+	var rec Record
+	endian := binary.LittleEndian
+	if err := binary.Read(r.r, endian, &rec.Type); err != nil {
+		return rec, err
+	}
+
+	var siz uint32
+	if err := binary.Read(r.r, endian, &siz); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return rec, err
+	}
+
+	n := int64(siz - uint32(len(rec.MAC)))
+	payload, err := io.ReadAll(io.LimitReader(r.r, n))
+	if err != nil {
+		return rec, err
+	}
+	if int64(len(payload)) < n {
+		return rec, io.ErrUnexpectedEOF
+	}
+	rec.Payload = payload
+
+	if _, err := io.ReadFull(r.r, rec.MAC[:]); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return rec, err
+	}
+	return rec, nil
 }
