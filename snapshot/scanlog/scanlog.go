@@ -67,7 +67,7 @@ func New(path string) (_ *ScanLog, err error) {
 		}
 	}()
 
-	self.listPathnamesAscQ, err = self.db.Prepare(`SELECT kind, path, payload, summary
+	self.listPathnamesAscQ, err = self.db.Prepare(`SELECT kind, path, mac, payload, summary
 		FROM entries
 		WHERE parent = ? AND parent != path
 		ORDER BY path ASC`)
@@ -75,7 +75,7 @@ func New(path string) (_ *ScanLog, err error) {
 		return nil, fmt.Errorf("failed to prepare listPathnamesAsc %w", err)
 	}
 
-	self.listPathnamesDescQ, err = self.db.Prepare(`SELECT kind, path, payload, summary
+	self.listPathnamesDescQ, err = self.db.Prepare(`SELECT kind, path, mac, payload, summary
 		FROM entries
 		WHERE parent = ? AND parent != path
 		ORDER BY path DESC`)
@@ -409,9 +409,10 @@ func (s *ScanLog) ListDirectPathnames(parent string, reverse bool) iter.Seq2[*En
 		for rows.Next() {
 			var k int
 			var p string
+			var mac []byte
 			var storedPayload []byte
 			var storedSummary []byte
-			if err := rows.Scan(&k, &p, &storedPayload, &storedSummary); err != nil {
+			if err := rows.Scan(&k, &p, &mac, &storedPayload, &storedSummary); err != nil {
 				yield(nil, err)
 				return
 			}
@@ -433,6 +434,7 @@ func (s *ScanLog) ListDirectPathnames(parent string, reverse bool) iter.Seq2[*En
 
 			if !yield(&Entry{
 				Kind:    EntryKind(k),
+				MAC:     objects.MAC(mac),
 				Path:    p,
 				Payload: payload,
 				Summary: summary,
