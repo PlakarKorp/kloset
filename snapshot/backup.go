@@ -2,7 +2,6 @@ package snapshot
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +22,7 @@ import (
 	"github.com/PlakarKorp/kloset/caching"
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/connectors/importer"
+	"github.com/PlakarKorp/kloset/dirpack"
 	"github.com/PlakarKorp/kloset/iostat"
 	"github.com/PlakarKorp/kloset/logging"
 	"github.com/PlakarKorp/kloset/objects"
@@ -82,10 +82,6 @@ type BuilderOptions struct {
 	ForcedTimestamp time.Time
 	StateRefresher  func(objects.MAC, bool) error
 }
-
-var (
-	ErrOutOfRange = errors.New("out of range")
-)
 
 func (sourceCtx *sourceContext) batchRecordEntry(kind scanlog.EntryKind, pathname string, ctype string, mac objects.MAC, serializedEntry []byte, serializedSummary []byte) error {
 	sourceCtx.vfsEntLock.Lock()
@@ -1103,19 +1099,6 @@ func (snap *Builder) processFileRecord(idx int, sourceCtx *sourceContext, record
 	return snap.writeFileEntry(idx, sourceCtx, meta, cachedPath, record)
 }
 
-// FrameHeader is just for documentation; it is hand-de/serialized.
-type FrameHeader struct {
-	Type   uint8  // Entry type (directory, file, xattr, etc.)
-	Length uint32 // Length of the payload following this header
-}
-
-type DirPackEntry uint8
-
-const (
-	TypeVFSDirectory DirPackEntry = 1
-	TypeVFSFile      DirPackEntry = 2
-)
-
 type chunkifyResult struct {
 	mac objects.MAC
 	err error
@@ -1232,6 +1215,8 @@ func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers
 		resCh <- chunkifyResult{mac: mac, err: err}
 	}()
 
+	dw := dirpack.NewWriter(pw)
+
 	for e, err := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
 		if err != nil {
 			return objects.NilMac, err
@@ -1241,20 +1226,19 @@ func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers
 			pw.CloseWithError(err)
 			return objects.NilMac, err
 		}
+
+		var err error
 		switch e.Kind {
 		case scanlog.KindFile:
-			if err := writeFrame(builder, pw, TypeVFSFile, e.Payload); err != nil {
-				pw.CloseWithError(err)
-				return objects.NilMac, err
-			}
+			err = dw.Write(dirpack.TypeFile, e.Payload,
+				builder.repository.ComputeMAC(e.Payload))
 		case scanlog.KindDirectory:
-			if err := writeFrame(builder, pw, TypeVFSDirectory, e.Payload); err != nil {
-				pw.CloseWithError(err)
-				return objects.NilMac, err
-			}
-
+			err = dw.Write(dirpack.TypeDirectory, e.Payload,
+				builder.repository.ComputeMAC(e.Payload))
 		default:
-			err := fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+			err = fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+		}
+		if err != nil {
 			pw.CloseWithError(err)
 			return objects.NilMac, err
 		}
@@ -1348,32 +1332,6 @@ func (sourceCtx *sourceContext) buildDirpacks(builder *Builder, directories []st
 		}
 	}
 	return nil
-}
-
-// writeFrame writes a directory entry for dirpack.  Each entry is
-// encoded in TLV, where the type is one byte, the length is a 32 bit
-// unsigned integer and the data follows, all without padding.
-func writeFrame(builder *Builder, w io.Writer, typ DirPackEntry, data []byte) error {
-	mac := builder.repository.ComputeMAC(data)
-	overflowCheck := uint64(len(data)) + uint64(len(mac))
-	if overflowCheck > math.MaxUint32 {
-		return ErrOutOfRange
-	}
-
-	tot := uint32(overflowCheck)
-	endian := binary.LittleEndian
-	if err := binary.Write(w, endian, typ); err != nil {
-		return err
-	}
-	if err := binary.Write(w, endian, tot); err != nil {
-		return err
-	}
-	if _, err := w.Write(data); err != nil {
-		return err
-	}
-	_, err := w.Write(mac[:])
-	return err
-
 }
 
 func (snap *Builder) relinkNodesRecursive(sourceCtx *sourceContext, pathname string) error {
