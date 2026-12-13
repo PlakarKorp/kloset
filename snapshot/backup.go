@@ -1230,11 +1230,9 @@ func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers
 		var err error
 		switch e.Kind {
 		case scanlog.KindFile:
-			err = dw.Write(dirpack.TypeFile, e.Payload,
-				builder.repository.ComputeMAC(e.Payload))
+			err = dw.Write(dirpack.TypeFile, e.Payload, e.MAC)
 		case scanlog.KindDirectory:
-			err = dw.Write(dirpack.TypeDirectory, e.Payload,
-				builder.repository.ComputeMAC(e.Payload))
+			err = dw.Write(dirpack.TypeDirectory, e.Payload, e.MAC)
 		default:
 			err = fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
 		}
