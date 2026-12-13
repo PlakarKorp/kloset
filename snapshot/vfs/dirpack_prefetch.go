@@ -117,7 +117,7 @@ Outer:
 				if m, ok := fsc.dirpackCache.Get(path); ok {
 					return m, nil
 				}
-				m, err := fsc.decodeDirpackMap(bytes.NewReader(dirpackData))
+				m, err := fsc.decodeDirpackMap(path, bytes.NewReader(dirpackData))
 				if err == nil {
 					fsc.dirpackCache.Put(path, m)
 				}
