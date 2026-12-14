@@ -339,6 +339,40 @@ func TestKDFParamsValidate_AtCaps(t *testing.T) {
 	}
 }
 
+func TestConfigurationValidate(t *testing.T) {
+	chunkSize := func(size int) func(*enc.Configuration) {
+		return func(c *enc.Configuration) { c.ChunkSize = size }
+	}
+
+	testCases := []struct {
+		name   string
+		tweak  func(*enc.Configuration)
+		reason string // empty when the configuration is valid
+	}{
+		{"Default", func(*enc.Configuration) {}, ""},
+		{"ChunkSize_One", chunkSize(1), ""},
+		{"ChunkSize_AtCap", chunkSize(256 * 1024), ""},
+		{"ChunkSize_Negative", chunkSize(-1), "chunk size -1"},
+		{"ChunkSize_Zero", chunkSize(0), "chunk size 0"},
+		{"ChunkSize_AboveCap", chunkSize(256*1024 + 1), "chunk size 262145"},
+		{"KDFParams_Missing", func(c *enc.Configuration) { c.KDFParams.Argon2idParams = nil }, "missing ARGON2ID parameters"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := enc.NewDefaultConfiguration()
+			tc.tweak(config)
+
+			err := config.Validate()
+			if tc.reason == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.reason)
+		})
+	}
+}
+
 func TestEncryptSubkey(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	subkey := []byte("abcdefghijklmnopqrstuvwxyz012345")

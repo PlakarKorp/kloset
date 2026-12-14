@@ -139,10 +139,16 @@ func NewConfigurationFromWrappedBytes(data []byte) (*Configuration, error) {
 }
 
 func (c *Configuration) validate() error {
+	if err := c.Hashing.Validate(); err != nil {
+		return err
+	}
+	if err := c.Chunking.Validate(); err != nil {
+		return err
+	}
 	if c.Encryption == nil {
 		return nil
 	}
-	return c.Encryption.KDFParams.Validate()
+	return c.Encryption.Validate()
 }
 
 func (c *Configuration) ToBytes() ([]byte, error) {

@@ -142,7 +142,15 @@ const (
 	maxScryptR          = 4 * 8
 	maxScryptP          = 4 * 1
 	maxPBKDF2Iterations = 4 * 100000
+	maxChunkSize        = 4 * chunkSize
 )
+
+func (config *Configuration) Validate() error {
+	if config.ChunkSize < 1 || config.ChunkSize > maxChunkSize {
+		return fmt.Errorf("invalid encryption parameters: chunk size %d not in [1, %d]", config.ChunkSize, maxChunkSize)
+	}
+	return config.KDFParams.Validate()
+}
 
 // Validate refuses parameters DeriveKey cannot run or that exceed the caps.
 func (params KDFParams) Validate() error {
@@ -376,7 +384,7 @@ func EncryptStream(config *Configuration, key []byte, r io.Reader) (io.Reader, e
 
 		// Encrypt and write data chunks, each as nonce || ciphertext || tag
 		chunk := make([]byte, config.ChunkSize)
-		out := make([]byte, AESGCMSIVNonceSize, config.ChunkSize+AESGCMSIV_OVERHEAD)				
+		out := make([]byte, AESGCMSIVNonceSize, config.ChunkSize+AESGCMSIV_OVERHEAD)
 		nonce := out[:AESGCMSIVNonceSize]
 		for {
 			// Use ReadFull to read exactly chunkSize or less at EOF
