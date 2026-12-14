@@ -345,8 +345,19 @@ func dirpackEntriesIter(prefix string, rd io.Reader) iter.Seq2[*Entry, error] {
 				return
 			}
 
+			if siz < uint32(len(objects.MAC{})) {
+				yield(nil, fmt.Errorf("%w: length %d shorter than its MAC", errMalformed, siz))
+				return
+			}
+
+			n := siz - uint32(len(objects.MAC{}))
+			if n > maxPayloadSize {
+				yield(nil, fmt.Errorf("%w: payload of %d bytes over %d", errMalformed, n, maxPayloadSize))
+				return
+			}
+
 			var entry Entry
-			lrd := io.LimitReader(rd, int64(siz-uint32(len(entry.MAC))))
+			lrd := io.LimitReader(rd, int64(n))
 			err = msgpack.NewDecoder(lrd).Decode(&entry)
 			if err != nil {
 				yield(nil, fmt.Errorf("failed to read entry: %w", err))

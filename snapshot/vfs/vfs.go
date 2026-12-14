@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"iter"
@@ -555,6 +556,13 @@ func (fsc *Filesystem) loadDirpackMapByMAC(parentPath string, objectMac objects.
 	return m, nil
 }
 
+// errMalformed is returned when a frame is malformed.
+var errMalformed = errors.New("malformed dirpack frame")
+
+// maxPayloadSize is the maximum accepted size for a frame.  It
+// mirrors the maximum size for the serialized vfs entry.
+const maxPayloadSize = 64 << 20
+
 func (fsc *Filesystem) decodeDirpackMap(rd io.Reader) (map[string]*Entry, error) {
 	cache := make(map[string]*Entry)
 	for {
@@ -566,8 +574,17 @@ func (fsc *Filesystem) decodeDirpackMap(rd io.Reader) (map[string]*Entry, error)
 			return nil, err
 		}
 
+		if siz < uint32(len(objects.MAC{})) {
+			return nil, fmt.Errorf("%w: length %d shorter than its MAC", errMalformed, siz)
+		}
+
+		n := siz - uint32(len(objects.MAC{}))
+		if n > maxPayloadSize {
+			return nil, fmt.Errorf("%w: payload of %d bytes over %d", errMalformed, n, maxPayloadSize)
+		}
+
 		var entry Entry
-		lrd := io.LimitReader(rd, int64(siz-uint32(len(entry.MAC))))
+		lrd := io.LimitReader(rd, int64(n))
 		if err := msgpack.NewDecoder(lrd).Decode(&entry); err != nil {
 			return nil, err
 		}
