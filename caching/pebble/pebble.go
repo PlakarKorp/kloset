@@ -7,6 +7,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"github.com/PlakarKorp/kloset/caching"
@@ -15,6 +16,27 @@ import (
 )
 
 var ErrInUse = fmt.Errorf("cache in use")
+
+// The single block cache shared by every pebble DB in the process is
+// more likely to be trashed as the number of simultaneous requests grows.
+// It lives for the whole process and is never unref'd.
+var sharedBlockCache = func() *pebble.Cache {
+	var ncpu = runtime.NumCPU()
+	var mb int64
+
+	switch {
+	case ncpu >= 16:
+		mb = 256
+	case ncpu >= 8:
+		mb = 64
+	case ncpu >= 4:
+		mb = 32
+	default:
+		mb = 8
+	}
+
+	return pebble.NewCache(mb << 20)
+}()
 
 // cache implements caching.cache, it's a caching backend on pebble
 type cache struct {
@@ -54,6 +76,7 @@ func New(dir string, deletedOnClose bool) (caching.Cache, error) {
 	opts := pebble.Options{
 		MemTableSize: 128 << 20,
 		Logger:       noopLoggerAndTracer{},
+		Cache:        sharedBlockCache,
 	}
 	if dir == "" {
 		dir = "in-memory"
