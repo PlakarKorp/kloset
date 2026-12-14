@@ -136,3 +136,17 @@ func TestHasherReset(t *testing.T) {
 
 	require.Equal(t, sum1, sum2, "reset should clear prior state")
 }
+
+func TestConfigurationValidate(t *testing.T) {
+	for _, algorithm := range []string{"SHA256", "BLAKE3"} {
+		t.Run(algorithm, func(t *testing.T) {
+			require.NoError(t, Configuration{Algorithm: algorithm}.Validate())
+		})
+	}
+
+	for name, algorithm := range map[string]string{"Unknown": "Alle", "Lowercase": "blake3", "Empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, Configuration{Algorithm: algorithm}.Validate(), "unknown hashing algorithm")
+		})
+	}
+}

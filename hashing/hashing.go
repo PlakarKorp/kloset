@@ -38,6 +38,13 @@ func LookupDefaultConfiguration(algorithm string) (*Configuration, error) {
 	}
 }
 
+func (c Configuration) Validate() error {
+	if GetHasher(c.Algorithm) == nil {
+		return fmt.Errorf("unknown hashing algorithm: %s", c.Algorithm)
+	}
+	return nil
+}
+
 func GetHasher(name string) hash.Hash {
 	switch name {
 	case "SHA256":
