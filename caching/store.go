@@ -64,13 +64,16 @@ func (ds *SQLiteDBStore[K, V]) Put(node *btree.Node[K, int, V]) (int, error) {
 		return 0, err
 	}
 
-	var id int
-	query := "INSERT INTO dbstore(id, node) VALUES(?, ?) RETURNING id"
-	if err := ds.db.QueryRow(query, nil, bytes).Scan(&id); err != nil {
+	res, err := ds.db.Exec("INSERT INTO dbstore(id, node) VALUES(?, ?)", nil, bytes)
+	if err != nil {
 		return 0, err
 	}
 
-	return id, nil
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return int(id), nil
 }
 
 func (ds *SQLiteDBStore[K, V]) Close() error {
