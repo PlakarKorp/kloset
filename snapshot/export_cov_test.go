@@ -180,13 +180,18 @@ func TestExportReportsExporterFailures(t *testing.T) {
 	require.Zero(t, seen["path.ok"])
 }
 
-// earlyExporter returns after its first record.
-type earlyExporter struct{ covExporter }
+// earlyExporter returns err after its first record and keeps the records channel.
+type earlyExporter struct {
+	covExporter
+	err     error
+	records <-chan *connectors.Record
+}
 
 func (e *earlyExporter) Export(ctx context.Context, meta map[string]string, records <-chan *connectors.Record, results chan<- *connectors.Result) error {
 	defer close(results)
+	e.records = records
 	results <- (<-records).Ok()
-	return nil
+	return e.err
 }
 
 // truncatePackfile cuts a packfile one byte into its first blob.
@@ -398,4 +403,40 @@ func TestExportExporterReturnsEarly(t *testing.T) {
 
 	err := snap.Export(&earlyExporter{}, "/", &snapshot.ExportOptions{})
 	require.ErrorIs(t, err, snapshot.ErrExportIncomplete)
+}
+
+// When the exporter returns an error of its own, Export stops the walk and
+// hands the error back once the walk is over.
+func TestExportExporterFailsEarly(t *testing.T) {
+	t.Parallel()
+	const files = 1500 // above the 1000 entries between two context checks
+
+	orders := map[string]location.Flags{"dirpack": 0, "walkdir": location.FLAG_WALKDIRORDER}
+	for name, flags := range orders {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := ptesting.GenerateRepository(t, nil, nil, nil)
+			snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+				for i := range files {
+					covWriteFile(t, w, fmt.Sprintf("/%04d", i), "x")
+				}
+			})
+			tally, wait := listen(snap.AppContext().Events())
+
+			exp := &earlyExporter{covExporter: covExporter{flags: flags}, err: errCovExport}
+			err := snap.Export(exp, "/", &snapshot.ExportOptions{})
+			walkOver := false
+			select {
+			case _, more := <-exp.records:
+				walkOver = !more
+			default:
+			}
+			require.True(t, walkOver, "Export returned with the walk still going")
+			require.ErrorIs(t, err, errCovExport)
+
+			snap.AppContext().Events().Close()
+			wait()
+			require.Less(t, tally()["path"], files)
+		})
+	}
 }

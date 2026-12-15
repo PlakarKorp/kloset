@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -121,6 +122,9 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 	records := make(chan *connectors.Record, snap.AppContext().MaxConcurrency*2)
 	results := make(chan *connectors.Result, snap.AppContext().MaxConcurrency*2)
 
+	ctx, cancel := context.WithCancel(snap.AppContext())
+	defer cancel()
+
 	var (
 		walkErr error
 		failed  atomic.Uint64
@@ -183,12 +187,12 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			}
 
 			walkOpts := &vfs.WalkDirpackOpts{ResolveObjects: true}
-			return pvfs.WalkDirpack(snap.AppContext(), pathname, walkOpts, fn)
+			return pvfs.WalkDirpack(ctx, pathname, walkOpts, fn)
 		}
 
 		walkErr = walkdirFn(func(entrypath string, e *vfs.Entry, err error) error {
 			if i%1000 == 0 {
-				if err := snap.AppContext().Err(); err != nil {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
 			}
@@ -253,7 +257,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 					}
 
 					if throttler != nil {
-						rd = throttler.WriteFromReadCloser(snap.AppContext(), rd)
+						rd = throttler.WriteFromReadCloser(ctx, rd)
 					}
 					return rd, nil
 				})
@@ -270,7 +274,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			i := 0
 			for xattriter.Next() {
 				if i%1024 == 0 {
-					if err := snap.AppContext().Err(); err != nil {
+					if err := ctx.Err(); err != nil {
 						if walkErr == nil {
 							walkErr = err
 						}
@@ -304,7 +308,10 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 		meta[sctx[i].Key] = sctx[i].Value
 	}
 
-	err = exp.Export(snap.AppContext(), meta, records, results)
+	err = exp.Export(ctx, meta, records, results)
+	if err != nil {
+		cancel()
+	}
 
 	wg.Wait() // wait the events reporting before exiting.
 
