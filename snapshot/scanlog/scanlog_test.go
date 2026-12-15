@@ -244,3 +244,51 @@ func TestPutFileWithNilSummary(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("data"), got)
 }
+
+func TestBatchPutPathMAC(t *testing.T) {
+	sl := newScanLog(t)
+	defer sl.Close()
+
+	batch := sl.NewBatch()
+	require.NoError(t, batch.PutFile("/pm/a.txt", "text/plain", objects.MAC{1}, []byte("a"), nil))
+	require.NoError(t, batch.PutPathMAC(scanlog.KindError, "/pm/a.txt", objects.MAC{2}))
+	require.NoError(t, batch.PutPathMAC(scanlog.KindXattr, "/pm/a.txtuser.x\x00", objects.MAC{3}))
+	require.Equal(t, uint32(3), batch.Count())
+
+	// Nothing is visible before Commit.
+	got, err := sl.GetPathMAC(scanlog.KindError, "/pm/a.txt")
+	require.NoError(t, err)
+	require.Equal(t, objects.NilMac, got)
+
+	require.NoError(t, batch.Commit())
+	require.Equal(t, uint32(0), batch.Count())
+
+	got, err = sl.GetPathMAC(scanlog.KindError, "/pm/a.txt")
+	require.NoError(t, err)
+	require.Equal(t, objects.MAC{2}, got)
+
+	got, err = sl.GetPathMAC(scanlog.KindXattr, "/pm/a.txtuser.x\x00")
+	require.NoError(t, err)
+	require.Equal(t, objects.MAC{3}, got)
+
+	count, err := sl.CountDirectPathMACs(scanlog.KindError, "/pm")
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), count)
+
+	file, err := sl.GetFile("/pm/a.txt")
+	require.NoError(t, err)
+	require.Equal(t, []byte("a"), file)
+}
+
+func TestBatchPathMACOnlyCommit(t *testing.T) {
+	sl := newScanLog(t)
+	defer sl.Close()
+
+	batch := sl.NewBatch()
+	require.NoError(t, batch.PutPathMAC(scanlog.KindError, "/only/err", objects.MAC{4}))
+	require.NoError(t, batch.Commit())
+
+	got, err := sl.GetPathMAC(scanlog.KindError, "/only/err")
+	require.NoError(t, err)
+	require.Equal(t, objects.MAC{4}, got)
+}

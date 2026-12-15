@@ -96,6 +96,12 @@ func (sourceCtx *sourceContext) batchRecordEntry(kind scanlog.EntryKind, pathnam
 	})
 }
 
+func (sourceCtx *sourceContext) batchPathMAC(kind scanlog.PathMACKind, pathname string, mac objects.MAC) error {
+	return sourceCtx.batchWrite(func(b *scanlog.ScanBatch) error {
+		return b.PutPathMAC(kind, pathname, mac)
+	})
+}
+
 // Queue one scanlog write under vfsEntLock and commits the batch once
 // it holds 1000 records.
 func (sourceCtx *sourceContext) batchWrite(put func(*scanlog.ScanBatch) error) error {
@@ -128,7 +134,7 @@ func (sourceCtx *sourceContext) recordError(idx int, path string, err error) err
 	if err := sourceCtx.builder.repository.PutBlobIfNotExistsWithHint(idx, resources.RT_ERROR_ENTRY, mac, serialized, true); err != nil {
 		return nil
 	}
-	return sourceCtx.scanLog.PutPathMAC(scanlog.KindError, path, mac)
+	return sourceCtx.batchPathMAC(scanlog.KindError, path, mac)
 }
 
 func (sourceCtx *sourceContext) recordXattr(idx int, record *connectors.Record, objectMAC objects.MAC, size int64) error {
@@ -145,7 +151,7 @@ func (sourceCtx *sourceContext) recordXattr(idx int, record *connectors.Record, 
 	// Key the index by Xattr.ToPath() ("<path><name><sep>") so it matches the
 	// composed key Entry.Xattr looks up; keying by the bare pathname would make
 	// extended attributes unretrievable.
-	return sourceCtx.scanLog.PutPathMAC(scanlog.KindXattr, xattr.ToPath(), mac)
+	return sourceCtx.batchPathMAC(scanlog.KindXattr, xattr.ToPath(), mac)
 }
 
 func (snap *Builder) processRecord(idx int, sourceCtx *sourceContext, record *connectors.Record, stats *scanStats, chunker *chunkers.Chunker) error {
