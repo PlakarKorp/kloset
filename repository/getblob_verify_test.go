@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -256,4 +257,34 @@ func TestGetPackfileRangeKeepsReadError(t *testing.T) {
 	_, err := repo.GetPackfileRange(state.Location{Length: 16})
 	require.ErrorIs(t, err, errInjected)
 	require.NotErrorIs(t, err, repository.ErrShortRead)
+}
+
+func TestGetPackfileRangeGetError(t *testing.T) {
+	// net/http wraps the EOF of a peer that hangs up before answering
+	tests := []struct {
+		name  string
+		err   error
+		short bool
+	}{
+		{"EOF", &url.Error{Op: "Get", URL: "http://store", Err: io.EOF}, true},
+		{"unexpected EOF", &url.Error{Op: "Get", URL: "http://store", Err: io.ErrUnexpectedEOF}, true},
+		{"other", errInjected, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, store := newHookRepository(t)
+			store.get = func(res storage.StorageResource, mac objects.MAC) (io.ReadCloser, error, bool) {
+				return nil, tc.err, res == storage.StorageResourcePackfile
+			}
+
+			_, err := repo.GetPackfileRange(state.Location{Length: 16})
+			if tc.short {
+				requireShortRead(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.err)
+			require.NotErrorIs(t, err, repository.ErrShortRead)
+		})
+	}
 }

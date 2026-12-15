@@ -1095,6 +1095,10 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 		Offset: offset + uint64(storage.STORAGE_HEADER_SIZE) - offsetDelta,
 		Length: realLen,
 	})
+	// a store may fail with the EOF of a connection that dropped
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("packfile %x at %d: %w: %v", loc.Packfile, loc.Offset, ErrShortRead, err)
+	}
 	if err != nil {
 		return nil, err
 	}
