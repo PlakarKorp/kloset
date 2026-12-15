@@ -116,14 +116,13 @@ func (r *Reader) next() (Record, error) {
 	}
 
 	n := int64(siz - uint32(len(rec.MAC)))
-	payload, err := io.ReadAll(io.LimitReader(r.r, n))
-	if err != nil {
+	rec.Payload = make([]byte, n)
+	if _, err := io.ReadFull(r.r, rec.Payload[:]); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return rec, err
 	}
-	if int64(len(payload)) < n {
-		return rec, io.ErrUnexpectedEOF
-	}
-	rec.Payload = payload
 
 	if _, err := io.ReadFull(r.r, rec.MAC[:]); err != nil {
 		if err == io.EOF {
