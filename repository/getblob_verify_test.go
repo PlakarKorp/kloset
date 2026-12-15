@@ -146,6 +146,9 @@ func TestBlobReadsReportCutPackfile(t *testing.T) {
 		{"through the blob", func(loc state.Location) uint64 {
 			return uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset + uint64(loc.Length)/2
 		}},
+		{"before the blob's last byte", func(loc state.Location) uint64 {
+			return uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset + uint64(loc.Length) - 1
+		}},
 	}
 
 	for _, tc := range tests {
@@ -209,6 +212,37 @@ func TestBlobReadsReportCutPackfile(t *testing.T) {
 			}
 			require.Equal(t, 1, count)
 		})
+	}
+}
+
+func chunkLocation(t *testing.T, repo *repository.Repository, mac objects.MAC) state.Location {
+	t.Helper()
+
+	for de, err := range repo.ListBlobs(resources.RT_CHUNK) {
+		require.NoError(t, err)
+		if de.Blob == mac {
+			return de.Location
+		}
+	}
+	require.FailNow(t, "chunk not in the state")
+	return state.Location{}
+}
+
+func TestGetPackfileRangePaddingPastEnd(t *testing.T) {
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	content := []byte(strings.Repeat("A", 4096))
+	mac := repo.ComputeMAC(content)
+	putBlob(t, repo, resources.RT_CHUNK, mac, content)
+	loc := chunkLocation(t, repo, mac)
+
+	rewritePackfile(t, repo, loc.Packfile, func(raw []byte) []byte {
+		return raw[:uint64(storage.STORAGE_HEADER_SIZE)+loc.Offset+uint64(loc.Length)]
+	})
+	// the padding is random: read often so that it runs past the cut
+	for range 100 {
+		data, err := repo.GetBlobBytes(resources.RT_CHUNK, mac)
+		require.NoError(t, err)
+		require.Equal(t, content, data)
 	}
 }
 

@@ -1106,6 +1106,10 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 		span.Add(int64(n))
 	}
 	rd.Close()
+	// the trailing padding may run past the end of the packfile
+	if errors.Is(err, io.ErrUnexpectedEOF) && uint64(n) >= offsetDelta+uint64(length) {
+		err = nil
+	}
 	// not %w: callers take any EOF, wrapped or not, for the end of their data
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, fmt.Errorf("packfile %x at %d: %w: %v", loc.Packfile, loc.Offset, ErrShortRead, err)
