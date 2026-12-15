@@ -640,6 +640,15 @@ func (r *Repository) blobLimit(Type resources.Type) int64 {
 	}
 }
 
+// decodeError turns a decoder's EOF into ErrBlobCorrupted. Not %w: callers
+// take any EOF, wrapped or not, for the end of their data.
+func decodeError(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %v", ErrBlobCorrupted, err)
+	}
+	return err
+}
+
 // decodeBounded decodes buffer and fails with ErrBlobTooLarge instead of
 // returning more than limit bytes.
 func (r *Repository) decodeBounded(buffer []byte, limit int64) ([]byte, error) {
@@ -650,14 +659,14 @@ func (r *Repository) decodeBounded(buffer []byte, limit int64) ([]byte, error) {
 
 	rd, err := r.decode(io.NopCloser(bytes.NewBuffer(buffer)))
 	if err != nil {
-		return nil, err
+		return nil, decodeError(err)
 	}
 	// Closing releases the decoding goroutines when the read stops short.
 	defer rd.Close()
 
 	decoded, err := io.ReadAll(io.LimitReader(rd, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, decodeError(err)
 	}
 	if int64(len(decoded)) > limit {
 		return nil, fmt.Errorf("%w: %d stored bytes decode past %d bytes", ErrBlobTooLarge, len(buffer), limit)

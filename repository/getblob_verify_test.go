@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/PlakarKorp/kloset/compression"
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
@@ -285,6 +286,65 @@ func TestGetPackfileRangeGetError(t *testing.T) {
 			}
 			require.ErrorIs(t, err, tc.err)
 			require.NotErrorIs(t, err, repository.ErrShortRead)
+		})
+	}
+}
+
+func TestGetBlobDecoderEOF(t *testing.T) {
+	for _, algorithm := range []string{"LZ4", "GZIP"} {
+		t.Run(algorithm, func(t *testing.T) {
+			repo := ptesting.GenerateRepositoryWithConfig(t, nil, nil, nil, func(c *storage.Configuration) {
+				var err error
+				c.Compression, err = compression.LookupDefaultConfiguration(algorithm)
+				require.NoError(t, err)
+			})
+			content := []byte(strings.Repeat("A", 4096))
+			mac := repo.ComputeMAC(content)
+			putBlob(t, repo, resources.RT_CHUNK, mac, content)
+			loc := chunkLocation(t, repo, mac)
+
+			eofs := 0
+			start := uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset
+			for bit := range min(loc.Length, 24) * 8 {
+				flip := func(raw []byte) []byte {
+					raw[start+uint64(bit/8)] ^= 1 << (bit % 8)
+					return raw
+				}
+				rewritePackfile(t, repo, loc.Packfile, flip)
+
+				_, err := repo.GetBlob(resources.RT_CHUNK, mac)
+				require.NotErrorIs(t, err, io.EOF)
+				require.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+				if err != nil && strings.Contains(err.Error(), io.ErrUnexpectedEOF.Error()) {
+					require.ErrorIs(t, err, repository.ErrBlobCorrupted)
+					eofs++
+				}
+
+				rewritePackfile(t, repo, loc.Packfile, flip)
+			}
+			require.NotZero(t, eofs, "no flip made the decompressor run out of bytes")
+		})
+	}
+}
+
+func TestGetPackfileBlobEmptyRange(t *testing.T) {
+	passphrase := []byte("secret")
+	for name, pass := range map[string]*[]byte{"plaintext": nil, "encrypted": &passphrase} {
+		t.Run(name, func(t *testing.T) {
+			repo := ptesting.GenerateRepositoryWithConfig(t, nil, nil, pass, func(c *storage.Configuration) {
+				var err error
+				c.Compression, err = compression.LookupDefaultConfiguration("GZIP")
+				require.NoError(t, err)
+			})
+			content := []byte(strings.Repeat("A", 4096))
+			mac := repo.ComputeMAC(content)
+			putBlob(t, repo, resources.RT_CHUNK, mac, content)
+			loc := chunkLocation(t, repo, mac)
+
+			// a decoder handed no bytes fails with io.EOF
+			_, err := repo.GetPackfileBlob(state.Location{Packfile: loc.Packfile, Offset: loc.Offset})
+			require.NotErrorIs(t, err, io.EOF)
+			require.ErrorIs(t, err, repository.ErrBlobCorrupted)
 		})
 	}
 }
