@@ -3,6 +3,9 @@ package state
 import (
 	"bytes"
 	"io"
+	"reflect"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -598,6 +601,47 @@ func TestMetadataFromBytesError(t *testing.T) {
 	// Test with invalid data
 	_, err := MetadataFromBytes([]byte("invalid data"))
 	require.Error(t, err)
+}
+
+func TestMetadataFromBytesHostileValues(t *testing.T) {
+	// msgpack reads a length it cannot trust by chunks of 1 MiB
+	const ceiling = 4 << 20
+
+	var (
+		null      = []byte{0xc0}
+		someTime  = []byte{0xd6, 0xff, 0, 0, 0, 1}
+		timestamp = append([]byte{0xa9}, "timestamp"...)
+		fields    = reflect.TypeFor[Metadata]().NumField()
+	)
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{"Nil/Timestamp", slices.Concat([]byte{0x81}, timestamp, null)},
+		{"Nil/Timestamp_AfterAValidOne", slices.Concat([]byte{0x82}, timestamp, someTime, timestamp, null)},
+		{"NotAMap/Nil", null},
+		// msgpack also decodes a struct from an array of its fields
+		{"NotAMap/ArrayOfNils", slices.Concat([]byte{0x90 | byte(fields)}, bytes.Repeat(null, fields))},
+		{"DeclaredLengthPastTheData/Bin32/serial", slices.Concat([]byte{0x81, 0xa6}, []byte("serial"), []byte{0xc6, 0x40, 0, 0, 0})},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mt            *Metadata
+				err           error
+				before, after runtime.MemStats
+			)
+			runtime.ReadMemStats(&before)
+			require.NotPanics(t, func() { mt, err = MetadataFromBytes(tc.data) })
+			runtime.ReadMemStats(&after)
+
+			require.Error(t, err)
+			require.Nil(t, mt)
+			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(ceiling))
+		})
+	}
 }
 
 func TestDeltaEntryFromBytesError(t *testing.T) {
