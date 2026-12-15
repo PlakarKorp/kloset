@@ -91,6 +91,7 @@ func (sv *SourceView) ListPackfiles(yield func(objects.MAC, error) bool) bool {
 	if !yield(getPackfileForBlobWithError(sv.snapshot, resources.RT_XATTR_BTREE, sv.snapshot.Header.Sources[sv.sourceIndex].VFS.Xattrs)) {
 		return false
 	}
+	macs = macs[:0]
 	xattrIter := pvfs.XattrNodes()
 	for xattrIter.Next() {
 		mac, node := xattrIter.Current()
@@ -98,9 +99,22 @@ func (sv *SourceView) ListPackfiles(yield func(objects.MAC, error) bool) bool {
 			return false
 		}
 
-		for _, error := range node.Values {
-			if !yield(getPackfileForBlobWithError(sv.snapshot, resources.RT_XATTR_ENTRY, error)) {
+		for _, entry := range node.Values {
+			if !yield(getPackfileForBlobWithError(sv.snapshot, resources.RT_XATTR_ENTRY, entry)) {
 				return false
+			}
+
+			macs = append(macs, repository.BlobReq{
+				Type: resources.RT_XATTR_ENTRY,
+				MAC:  entry,
+			})
+
+			if len(macs) >= batchSizeListPackfiles {
+				if !sv.snapshot.batchVfsEntries(macs, yield) {
+					return false
+				}
+
+				macs = macs[:0]
 			}
 		}
 	}
@@ -109,6 +123,10 @@ func (sv *SourceView) ListPackfiles(yield func(objects.MAC, error) bool) bool {
 		if !yield(objects.MAC{}, fmt.Errorf("failed to walk the xattr tree: %w", err)) {
 			return false
 		}
+	}
+
+	if !sv.snapshot.batchVfsEntries(macs, yield) {
+		return false
 	}
 
 	tree, err := sv.ContentTypeIdx()
