@@ -264,30 +264,34 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			_, _, xattrtree := pvfs.BTrees()
 			xattriter, err := xattrtree.ScanFrom(pathname)
 			if err != nil {
-				/*
-				 * Fail silently, for now. We do not have a good
-				 * way of returning errors from here.
-				 */
+				pathError(pathname, fmt.Errorf("scan xattrs: %w", err))
 				return
 			}
 			i := 0
 			for xattriter.Next() {
 				if i%1024 == 0 {
 					if err := snap.AppContext().Err(); err != nil {
+						if walkErr == nil {
+							walkErr = err
+						}
 						break
 					}
 				}
 				i++
 
-				_, xattrmac := xattriter.Current()
+				key, xattrmac := xattriter.Current()
 				xattr, err := pvfs.ResolveXattr(xattrmac)
 				if err != nil {
-					break
+					pathError(pathname, fmt.Errorf("resolve xattr %q: %w", key, err))
+					continue
 				}
 				records <- connectors.NewXattr(xattr.Path, xattr.Name, xattr.Type,
 					func() (io.ReadCloser, error) {
 						return io.NopCloser(vfs.NewObjectReader(snap.repository, xattr.ResolvedObject, xattr.Size, -1)), nil
 					})
+			}
+			if err := xattriter.Err(); err != nil {
+				pathError(pathname, fmt.Errorf("scan xattrs: %w", err))
 			}
 		}
 	}()
