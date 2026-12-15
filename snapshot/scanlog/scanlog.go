@@ -259,7 +259,7 @@ func (b *ScanBatch) Count() uint32 {
 }
 
 func (b *ScanBatch) Commit() error {
-	if len(b.recs) == 0 {
+	if b.Count() == 0 {
 		return nil
 	}
 
@@ -268,18 +268,20 @@ func (b *ScanBatch) Commit() error {
 		return err
 	}
 
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO entries (kind, path, parent, ctype, mac, payload, summary) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-
-	for _, rec := range b.recs {
-		parent := path.Dir(rec.path)
-		if _, err := stmt.Exec(int(rec.kind), rec.path, parent, rec.ctype, rec.mac[:], rec.payload, rec.summary); err != nil {
+	{
+		stmt, err := tx.Prepare(`INSERT OR REPLACE INTO entries (kind, path, parent, ctype, mac, payload, summary) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
 			_ = tx.Rollback()
 			return err
+		}
+		defer stmt.Close()
+
+		for _, rec := range b.recs {
+			parent := path.Dir(rec.path)
+			if _, err := stmt.Exec(int(rec.kind), rec.path, parent, rec.ctype, rec.mac[:], rec.payload, rec.summary); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 		}
 	}
 
