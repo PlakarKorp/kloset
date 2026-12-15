@@ -1,8 +1,11 @@
 package header
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -222,4 +225,49 @@ func TestHeaderMethods(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, header2)
 	require.Equal(t, header2.Name, header.Name)
+}
+
+func TestNewFromBytesHostileValues(t *testing.T) {
+	// msgpack reads a length it cannot trust by chunks of 1 MiB
+	const ceiling = 4 << 20
+
+	var (
+		null      = []byte{0xc0}
+		someTime  = []byte{0xd6, 0xff, 0, 0, 0, 1}
+		timestamp = append([]byte{0xa9}, "timestamp"...)
+		fields    = reflect.TypeFor[Header]().NumField()
+	)
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{"Nil/Timestamp", slices.Concat([]byte{0x81}, timestamp, null)},
+		{"Nil/Timestamp_AfterAValidOne", slices.Concat([]byte{0x82}, timestamp, someTime, timestamp, null)},
+		{"NotAMap/Nil", null},
+		// msgpack also decodes a struct from an array of its fields
+		{"NotAMap/ArrayOfNils", slices.Concat([]byte{0xdc, 0, byte(fields)}, bytes.Repeat(null, fields))},
+		{"DeclaredLengthPastTheData/Bin32/identity.public_key", slices.Concat(
+			[]byte{0x81, 0xa8}, []byte("identity"),
+			[]byte{0x81, 0xaa}, []byte("public_key"),
+			[]byte{0xc6, 0x40, 0, 0, 0},
+		)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				hdr           *Header
+				err           error
+				before, after runtime.MemStats
+			)
+			runtime.ReadMemStats(&before)
+			require.NotPanics(t, func() { hdr, err = NewFromBytes(tc.data) })
+			runtime.ReadMemStats(&after)
+
+			require.Error(t, err)
+			require.Nil(t, hdr)
+			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(ceiling))
+		})
+	}
 }

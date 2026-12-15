@@ -1,6 +1,7 @@
 package header
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"github.com/PlakarKorp/kloset/versioning"
 	"github.com/google/uuid"
 	"github.com/vmihailenco/msgpack/v5"
+	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
 
 const VERSION = "1.0.0"
@@ -119,7 +121,39 @@ func NewHeader(name string, identifier objects.MAC) *Header {
 	}
 }
 
+// checkHeader refuses a nil timestamp, on which msgpack v5.4.1 panics,
+// and a length past the data, which it allocates (holds for a 64-bit int only).
+func checkHeader(serialized []byte) error {
+	dec := msgpack.NewDecoder(bytes.NewReader(serialized))
+	n, err := dec.DecodeMapLen()
+	if err != nil {
+		return err
+	}
+	if n < 0 {
+		return errors.New("header is not a map")
+	}
+	for range n {
+		key, err := dec.DecodeString()
+		if err != nil {
+			return err
+		}
+		if key == "timestamp" {
+			if code, err := dec.PeekCode(); err == nil && code == msgpcode.Nil {
+				return errors.New("header has a nil timestamp")
+			}
+		}
+		if err := dec.Skip(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func NewFromBytes(serialized []byte) (*Header, error) {
+	if err := checkHeader(serialized); err != nil {
+		return nil, err
+	}
+
 	var header Header
 	if err := msgpack.Unmarshal(serialized, &header); err != nil {
 		return nil, err
