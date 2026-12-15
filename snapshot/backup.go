@@ -88,17 +88,22 @@ var (
 )
 
 func (sourceCtx *sourceContext) batchRecordEntry(kind scanlog.EntryKind, pathname string, ctype string, mac objects.MAC, serializedEntry []byte, serializedSummary []byte) error {
+	return sourceCtx.batchWrite(func(sl *scanlog.ScanBatch) error {
+		if kind == scanlog.KindDirectory {
+			return sl.PutDirectory(pathname, mac, serializedEntry)
+		}
+		return sl.PutFile(pathname, ctype, mac, serializedEntry, serializedSummary)
+	})
+}
+
+// Queue one scanlog write under vfsEntLock and commits the batch once
+// it holds 1000 records.
+func (sourceCtx *sourceContext) batchWrite(put func(*scanlog.ScanBatch) error) error {
 	sourceCtx.vfsEntLock.Lock()
 	defer sourceCtx.vfsEntLock.Unlock()
 
-	if kind == scanlog.KindDirectory {
-		if err := sourceCtx.vfsEntBatch.PutDirectory(pathname, mac, serializedEntry); err != nil {
-			return err
-		}
-	} else {
-		if err := sourceCtx.vfsEntBatch.PutFile(pathname, ctype, mac, serializedEntry, serializedSummary); err != nil {
-			return err
-		}
+	if err := put(sourceCtx.vfsEntBatch); err != nil {
+		return err
 	}
 
 	if sourceCtx.vfsEntBatch.Count() >= 1000 {
