@@ -120,6 +120,15 @@ func (sourceCtx *sourceContext) batchWrite(put func(*scanlog.ScanBatch) error) e
 		sourceCtx.vfsEntBatch = sourceCtx.scanLog.NewBatch()
 	}
 
+       return nil
+}
+
+func (sourceCtx *sourceContext) flushBatch() error {
+       if err := sourceCtx.vfsEntBatch.Commit(); err != nil {
+               return err
+       }
+
+	sourceCtx.vfsEntBatch = nil
 	return nil
 }
 
@@ -403,11 +412,10 @@ func (snap *Builder) importerJob(sourceCtx *sourceContext) (map[string]string, e
 	}
 
 	// Flush any left over entries.
-	if err := sourceCtx.vfsEntBatch.Commit(); err != nil {
+	if err := sourceCtx.flushBatch(); err != nil {
 		return nil, err
 	}
 
-	sourceCtx.vfsEntBatch = nil
 	return meta, nil
 }
 
