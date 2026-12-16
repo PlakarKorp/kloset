@@ -12,6 +12,7 @@ import (
 	"github.com/PlakarKorp/kloset/versioning"
 	"github.com/google/uuid"
 	"github.com/vmihailenco/msgpack/v5"
+	"github.com/vmihailenco/msgpack/v5/msgpcode"
 )
 
 const VERSION = "1.1.0"
@@ -369,7 +370,39 @@ func (mt *Metadata) ToBytes() ([]byte, error) {
 	return msgpack.Marshal(mt)
 }
 
+// checkMetadata refuses a nil timestamp, on which msgpack v5.4.1 panics,
+// and a length past the data, which it allocates (holds for a 64-bit int only).
+func checkMetadata(data []byte) error {
+	dec := msgpack.NewDecoder(bytes.NewReader(data))
+	n, err := dec.DecodeMapLen()
+	if err != nil {
+		return err
+	}
+	if n < 0 {
+		return fmt.Errorf("state metadata is not a map")
+	}
+	for range n {
+		key, err := dec.DecodeString()
+		if err != nil {
+			return err
+		}
+		if key == "timestamp" {
+			if code, err := dec.PeekCode(); err == nil && code == msgpcode.Nil {
+				return fmt.Errorf("state metadata has a nil timestamp")
+			}
+		}
+		if err := dec.Skip(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func MetadataFromBytes(data []byte) (*Metadata, error) {
+	if err := checkMetadata(data); err != nil {
+		return nil, err
+	}
+
 	var mt Metadata
 	if err := msgpack.Unmarshal(data, &mt); err != nil {
 		return nil, err
