@@ -1,6 +1,8 @@
 package vfs
 
 import (
+	"errors"
+
 	"github.com/PlakarKorp/kloset/btree"
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/objects"
@@ -10,6 +12,8 @@ import (
 )
 
 const VFS_XATTR_VERSION = "1.0.0"
+
+var ErrMalformedXattr = errors.New("malformed xattr entry")
 
 func init() {
 	versioning.Register(resources.RT_XATTR_BTREE, versioning.FromString(btree.BTREE_VERSION))
@@ -66,6 +70,10 @@ func XattrNodeFromBytes(bytes []byte) (*btree.Node[string, objects.MAC, objects.
 func XattrFromBytes(bytes []byte) (*Xattr, error) {
 	xattr := &Xattr{}
 	err := msgpack.Unmarshal(bytes, &xattr)
+	// a msgpack nil sets xattr to nil, without error
+	if err == nil && xattr == nil {
+		return nil, ErrMalformedXattr
+	}
 	return xattr, err
 }
 
