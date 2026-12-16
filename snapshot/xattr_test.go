@@ -11,7 +11,9 @@ import (
 
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/objects"
+	"github.com/PlakarKorp/kloset/resources"
 	"github.com/PlakarKorp/kloset/snapshot"
+	"github.com/PlakarKorp/kloset/snapshot/vfs"
 	ptesting "github.com/PlakarKorp/kloset/testing"
 	"github.com/stretchr/testify/require"
 )
@@ -101,4 +103,21 @@ func TestEntryXattrAcrossDepths(t *testing.T) {
 			require.Equal(t, value, string(data), "%s %s", p, name)
 		}
 	}
+}
+
+func TestResolveXattrNilEntry(t *testing.T) {
+	payload := []byte{0xc0} // msgpack nil
+	var mac objects.MAC
+	snap := covWriteSnapshot(t, ptesting.GenerateRepository(t, nil, nil, nil), func(b *snapshot.Builder, w *covWriter) {
+		rw := snapshot.CovRepositoryWriter(b)
+		mac = rw.ComputeMAC(payload)
+		require.NoError(t, rw.PutBlob(resources.RT_XATTR_ENTRY, mac, payload, true))
+		covWriteFile(t, w, "/f.txt", "the content of the file")
+	})
+
+	fs, err := snap.Filesystem()
+	require.NoError(t, err)
+
+	_, err = fs.ResolveXattr(mac)
+	require.ErrorIs(t, err, vfs.ErrMalformedXattr)
 }
