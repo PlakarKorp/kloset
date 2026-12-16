@@ -267,6 +267,17 @@ func TestDeriveKey(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, key, 32)
 	})
+
+	// Only PBKDF2 and scrypt have a salt floor.
+	t.Run("ValidKey:ARGON2ID_ShortSalt", func(t *testing.T) {
+		params, err := enc.NewDefaultKDFParams("ARGON2ID")
+		require.NoError(t, err)
+		params.Salt = params.Salt[:15]
+
+		key, err := enc.DeriveKey(*params, []byte("strong passphrase"))
+		require.NoError(t, err)
+		require.Len(t, key, 32)
+	})
 }
 
 func TestDeriveKey_BadParameters(t *testing.T) {
@@ -291,12 +302,14 @@ func TestDeriveKey_BadParameters(t *testing.T) {
 		{"Scrypt_ZeroP", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.P = 0 }, "p 0"},
 		{"Scrypt_PAboveCap", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.P = 5 }, "p 5"},
 		{"Scrypt_KeyLen", "SCRYPT", func(p *enc.KDFParams) { p.ScryptParams.KeyLen = 16 }, "key length"},
+		{"Scrypt_ShortSalt", "SCRYPT", func(p *enc.KDFParams) { p.Salt = p.Salt[:15] }, "salt length 15"},
 
 		{"PBKDF2_Missing", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params = nil }, "missing"},
 		{"PBKDF2_UnknownHash", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.Hashing = "MD5" }, "unknown hash"},
 		{"PBKDF2_ZeroIterations", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.Iterations = 0 }, "iterations"},
 		{"PBKDF2_IterationsAboveCap", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.Iterations = 400001 }, "iterations"},
 		{"PBKDF2_KeyLen", "PBKDF2", func(p *enc.KDFParams) { p.Pbkdf2Params.KeyLen = 0 }, "key length"},
+		{"PBKDF2_ShortSalt", "PBKDF2", func(p *enc.KDFParams) { p.Salt = p.Salt[:15] }, "salt length 15"},
 	}
 
 	for _, tc := range testCases {
@@ -304,6 +317,8 @@ func TestDeriveKey_BadParameters(t *testing.T) {
 			params, err := enc.NewDefaultKDFParams(tc.kdf)
 			require.NoError(t, err)
 			tc.tweak(params)
+
+			require.ErrorContains(t, params.Validate(), tc.reason)
 
 			key, err := enc.DeriveKey(*params, []byte("strong passphrase"))
 			require.ErrorContains(t, err, tc.reason)
