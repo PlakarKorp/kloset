@@ -231,6 +231,36 @@ func (sv *SourceView) Summary() vfs.Summary {
 	return sv.snapshot.Header.GetSource(sv.sourceIndex).Summary
 }
 
+func (sv *SourceView) SummaryFor(vfsEntry *vfs.Entry) (*vfs.Summary, error) {
+	if vfsEntry.Summary != nil {
+		return vfsEntry.Summary, nil
+	}
+
+	if !vfsEntry.IsDir() {
+		return nil, fmt.Errorf("%s: not a directory", vfsEntry.Path())
+	}
+
+	tree, err := sv.SummaryIdx()
+	if err != nil {
+		return nil, err
+	}
+
+	key, found, err := tree.Find(vfsEntry.Path())
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("no summary for %s in source %d", vfsEntry.Path(), sv.sourceIndex)
+	}
+
+	serializedSummary, err := sv.snapshot.repository.GetBlobBytes(resources.RT_VFS_SUMMARY, key)
+	if err != nil {
+		return nil, err
+	}
+
+	return vfs.SummaryFromBytes(serializedSummary)
+}
+
 func (sv *SourceView) LogicalSize() int64 {
 	return int64(sv.Summary().Directory.Size + sv.Summary().Below.Size)
 }
