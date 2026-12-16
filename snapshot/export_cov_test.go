@@ -370,7 +370,8 @@ func TestExportFailsOnLostXattr(t *testing.T) {
 	}
 }
 
-// Export hands over only the xattrs of the exported subtree.
+// Export hands over only the xattrs of the exported subtree, under the
+// paths of their entries.
 func TestExportXattrsOfSubtree(t *testing.T) {
 	t.Parallel()
 	dirs := []string{"/dir/sub", "/dir/subway"}
@@ -405,10 +406,10 @@ func TestExportXattrsOfSubtree(t *testing.T) {
 		all[p] = p
 	}
 	sub := map[string]string{
-		"/dir/sub": "/dir/sub", "/dir/sub/b.txt": "/dir/sub/b.txt", "/dir/sub/b.txt.bak": "/dir/sub/b.txt.bak",
-		"/dir/sub/deep/c.txt": "/dir/sub/deep/c.txt", "/dir/sub/in.txt": "/dir/sub/./in.txt",
+		"/": "/dir/sub", "/b.txt": "/dir/sub/b.txt", "/b.txt.bak": "/dir/sub/b.txt.bak",
+		"/deep/c.txt": "/dir/sub/deep/c.txt", "/in.txt": "/dir/sub/./in.txt",
 	}
-	file := map[string]string{"/dir/sub/b.txt": "/dir/sub/b.txt"}
+	file := map[string]string{"/b.txt": "/dir/sub/b.txt"}
 	tests := []struct {
 		export string
 		xattrs map[string]string

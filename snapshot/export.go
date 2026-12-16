@@ -296,6 +296,10 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 				if xattrpath != pathname && !pathIsWithin(xattrpath, pathname) {
 					continue
 				}
+				xattrpath = strings.TrimPrefix(xattrpath, tostrip)
+				if !strings.HasPrefix(xattrpath, "/") {
+					xattrpath = "/" + xattrpath
+				}
 				records <- connectors.NewXattr(xattrpath, xattr.Name, xattr.Type,
 					func() (io.ReadCloser, error) {
 						return io.NopCloser(vfs.NewObjectReader(snap.repository, xattr.ResolvedObject, xattr.Size, -1)), nil
