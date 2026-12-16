@@ -135,7 +135,7 @@ func (sourceCtx *sourceContext) recordXattr(idx int, record *connectors.Record, 
 
 	mac := sourceCtx.builder.repository.ComputeMAC(serialized)
 	if err = sourceCtx.builder.repository.PutBlobIfNotExistsWithHint(idx, resources.RT_XATTR_ENTRY, mac, serialized, true); err != nil {
-		return nil
+		return err
 	}
 	// Key the index by Xattr.ToPath() ("<path><name><sep>") so it matches the
 	// composed key Entry.Xattr looks up; keying by the bare pathname would make
