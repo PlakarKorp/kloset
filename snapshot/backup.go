@@ -52,6 +52,8 @@ type sourceContext struct {
 
 	vfsEntBatch *scanlog.ScanBatch
 	vfsEntLock  sync.Mutex
+	batchCommitLock sync.Mutex
+	batchCommitErr error
 
 	indexes *sourceIndexes
 
@@ -102,31 +104,67 @@ func (sourceCtx *sourceContext) batchPathMAC(kind scanlog.PathMACKind, pathname 
 	})
 }
 
-// Queue one scanlog write under vfsEntLock and commits the batch once
-// it holds 1000 records.
+// Queue one scanlog write under `vfsEntLock' and return as long as the batch
+// isn't full.
+//
+// Once the batch holds 1000 records it is swapped out under `vfsEntLock' and
+// committed after that lock is released, so other workers can continue queueing
+// while the current one is commiting.
+//
+// `batchCommitLock' MUST BE taken before `vfsEntLock' is released: batches commit
+// in the order they were swapped, which keeps INSERT OR REPLACE last-writer-wins
+// semantics.
+//
+// A failed commit is recorded in `batchCommitErr'
 func (sourceCtx *sourceContext) batchWrite(put func(*scanlog.ScanBatch) error) error {
 	sourceCtx.vfsEntLock.Lock()
-	defer sourceCtx.vfsEntLock.Unlock()
 
 	if err := put(sourceCtx.vfsEntBatch); err != nil {
+		sourceCtx.vfsEntLock.Unlock()
 		return err
 	}
-
-	if sourceCtx.vfsEntBatch.Count() >= 1000 {
-		if err := sourceCtx.vfsEntBatch.Commit(); err != nil {
-			return err
-		}
-
-		sourceCtx.vfsEntBatch = sourceCtx.scanLog.NewBatch()
+	if sourceCtx.vfsEntBatch.Count() < 1000 {
+		sourceCtx.vfsEntLock.Unlock()
+		return nil
 	}
 
-       return nil
+	// Grab `batchCommitLock' before releasing `vfsEntLock' to guarantee the
+	// last-writer-wins semantics of INSERT OR REPLACE.
+	sourceCtx.batchCommitLock.Lock()
+	defer sourceCtx.batchCommitLock.Unlock()
+
+	// Do not proceed if a previous commit failed
+	if sourceCtx.batchCommitErr != nil {
+		sourceCtx.vfsEntLock.Unlock()
+		return sourceCtx.batchCommitErr
+	}
+
+	full := sourceCtx.vfsEntBatch
+	sourceCtx.vfsEntBatch = sourceCtx.scanLog.NewBatch()
+	sourceCtx.vfsEntLock.Unlock()
+
+	if err := full.Commit(); err != nil {
+		sourceCtx.batchCommitErr = err
+		return err
+	}
+	return nil
 }
 
+// Commit entries left in the batch.
+//
+// Return an error if the previous batch failed to commit, since its entries
+// are lost.
 func (sourceCtx *sourceContext) flushBatch() error {
-       if err := sourceCtx.vfsEntBatch.Commit(); err != nil {
-               return err
-       }
+	sourceCtx.batchCommitLock.Lock()
+	defer sourceCtx.batchCommitLock.Unlock()
+
+	if sourceCtx.batchCommitErr != nil {
+		return sourceCtx.batchCommitErr
+	}
+
+	if err := sourceCtx.vfsEntBatch.Commit(); err != nil {
+		return err
+	}
 
 	sourceCtx.vfsEntBatch = nil
 	return nil
