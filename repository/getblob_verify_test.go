@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"testing/iotest"
 
+	"github.com/PlakarKorp/kloset/compression"
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
@@ -146,6 +148,9 @@ func TestBlobReadsReportCutPackfile(t *testing.T) {
 		{"through the blob", func(loc state.Location) uint64 {
 			return uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset + uint64(loc.Length)/2
 		}},
+		{"before the blob's last byte", func(loc state.Location) uint64 {
+			return uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset + uint64(loc.Length) - 1
+		}},
 	}
 
 	for _, tc := range tests {
@@ -212,6 +217,37 @@ func TestBlobReadsReportCutPackfile(t *testing.T) {
 	}
 }
 
+func chunkLocation(t *testing.T, repo *repository.Repository, mac objects.MAC) state.Location {
+	t.Helper()
+
+	for de, err := range repo.ListBlobs(resources.RT_CHUNK) {
+		require.NoError(t, err)
+		if de.Blob == mac {
+			return de.Location
+		}
+	}
+	require.FailNow(t, "chunk not in the state")
+	return state.Location{}
+}
+
+func TestGetPackfileRangePaddingPastEnd(t *testing.T) {
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	content := []byte(strings.Repeat("A", 4096))
+	mac := repo.ComputeMAC(content)
+	putBlob(t, repo, resources.RT_CHUNK, mac, content)
+	loc := chunkLocation(t, repo, mac)
+
+	rewritePackfile(t, repo, loc.Packfile, func(raw []byte) []byte {
+		return raw[:uint64(storage.STORAGE_HEADER_SIZE)+loc.Offset+uint64(loc.Length)]
+	})
+	// the padding is random: read often so that it runs past the cut
+	for range 100 {
+		data, err := repo.GetBlobBytes(resources.RT_CHUNK, mac)
+		require.NoError(t, err)
+		require.Equal(t, content, data)
+	}
+}
+
 func TestGetPackfileRangeKeepsReadError(t *testing.T) {
 	repo, store := newHookRepository(t)
 	store.get = func(res storage.StorageResource, mac objects.MAC) (io.ReadCloser, error, bool) {
@@ -222,4 +258,93 @@ func TestGetPackfileRangeKeepsReadError(t *testing.T) {
 	_, err := repo.GetPackfileRange(state.Location{Length: 16})
 	require.ErrorIs(t, err, errInjected)
 	require.NotErrorIs(t, err, repository.ErrShortRead)
+}
+
+func TestGetPackfileRangeGetError(t *testing.T) {
+	// net/http wraps the EOF of a peer that hangs up before answering
+	tests := []struct {
+		name  string
+		err   error
+		short bool
+	}{
+		{"EOF", &url.Error{Op: "Get", URL: "http://store", Err: io.EOF}, true},
+		{"unexpected EOF", &url.Error{Op: "Get", URL: "http://store", Err: io.ErrUnexpectedEOF}, true},
+		{"other", errInjected, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, store := newHookRepository(t)
+			store.get = func(res storage.StorageResource, mac objects.MAC) (io.ReadCloser, error, bool) {
+				return nil, tc.err, res == storage.StorageResourcePackfile
+			}
+
+			_, err := repo.GetPackfileRange(state.Location{Length: 16})
+			if tc.short {
+				requireShortRead(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.err)
+			require.NotErrorIs(t, err, repository.ErrShortRead)
+		})
+	}
+}
+
+func TestGetBlobDecoderEOF(t *testing.T) {
+	for _, algorithm := range []string{"LZ4", "GZIP"} {
+		t.Run(algorithm, func(t *testing.T) {
+			repo := ptesting.GenerateRepositoryWithConfig(t, nil, nil, nil, func(c *storage.Configuration) {
+				var err error
+				c.Compression, err = compression.LookupDefaultConfiguration(algorithm)
+				require.NoError(t, err)
+			})
+			content := []byte(strings.Repeat("A", 4096))
+			mac := repo.ComputeMAC(content)
+			putBlob(t, repo, resources.RT_CHUNK, mac, content)
+			loc := chunkLocation(t, repo, mac)
+
+			eofs := 0
+			start := uint64(storage.STORAGE_HEADER_SIZE) + loc.Offset
+			for bit := range min(loc.Length, 24) * 8 {
+				flip := func(raw []byte) []byte {
+					raw[start+uint64(bit/8)] ^= 1 << (bit % 8)
+					return raw
+				}
+				rewritePackfile(t, repo, loc.Packfile, flip)
+
+				_, err := repo.GetBlob(resources.RT_CHUNK, mac)
+				require.NotErrorIs(t, err, io.EOF)
+				require.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+				if err != nil && strings.Contains(err.Error(), io.ErrUnexpectedEOF.Error()) {
+					require.ErrorIs(t, err, repository.ErrBlobCorrupted)
+					eofs++
+				}
+
+				rewritePackfile(t, repo, loc.Packfile, flip)
+			}
+			require.NotZero(t, eofs, "no flip made the decompressor run out of bytes")
+		})
+	}
+}
+
+func TestGetPackfileBlobEmptyRange(t *testing.T) {
+	passphrase := []byte("secret")
+	for name, pass := range map[string]*[]byte{"plaintext": nil, "encrypted": &passphrase} {
+		t.Run(name, func(t *testing.T) {
+			repo := ptesting.GenerateRepositoryWithConfig(t, nil, nil, pass, func(c *storage.Configuration) {
+				var err error
+				c.Compression, err = compression.LookupDefaultConfiguration("GZIP")
+				require.NoError(t, err)
+			})
+			content := []byte(strings.Repeat("A", 4096))
+			mac := repo.ComputeMAC(content)
+			putBlob(t, repo, resources.RT_CHUNK, mac, content)
+			loc := chunkLocation(t, repo, mac)
+
+			// a decoder handed no bytes fails with io.EOF
+			_, err := repo.GetPackfileBlob(state.Location{Packfile: loc.Packfile, Offset: loc.Offset})
+			require.NotErrorIs(t, err, io.EOF)
+			require.ErrorIs(t, err, repository.ErrBlobCorrupted)
+		})
+	}
 }
