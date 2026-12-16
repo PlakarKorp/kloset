@@ -15,6 +15,8 @@ import (
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
+	"github.com/PlakarKorp/kloset/repository/packer"
+	"github.com/PlakarKorp/kloset/resources"
 	"github.com/PlakarKorp/kloset/snapshot"
 	ptesting "github.com/PlakarKorp/kloset/testing"
 	"github.com/stretchr/testify/require"
@@ -135,6 +137,46 @@ func TestBackupRecordsPerFileErrors(t *testing.T) {
 
 	summary := snap.Header.GetSource(0).Summary
 	require.Equal(t, uint64(len(errs)), summary.Directory.Errors+summary.Below.Errors)
+}
+
+var errCovPut = errors.New("packer on fire")
+
+type covFailingXattrPut struct{ packer.PackerManagerInt }
+
+func (p covFailingXattrPut) Put(hint int, rtype resources.Type, mac objects.MAC, data []byte, hot bool) error {
+	if rtype == resources.RT_XATTR_ENTRY {
+		return errCovPut
+	}
+	return p.PackerManagerInt.Put(hint, rtype, mac, data, hot)
+}
+
+func TestBackupRecordsXattrPutError(t *testing.T) {
+	t.Parallel()
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	tally, wait := listen(repo.AppContext().Events())
+
+	snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+		rw := snapshot.CovRepositoryWriter(b)
+		rw.PackerManager = covFailingXattrPut{rw.PackerManager}
+		covWriteFile(t, w, "/f.txt", "the content of the file")
+		require.NoError(t, w.Setxattr("/f.txt", "user.k", objects.AttributeExtended, strings.NewReader("the value")))
+	})
+	repo.AppContext().Events().Close()
+	wait()
+
+	errs := covErrors(t, snap)
+	require.Len(t, errs, 1)
+	require.Contains(t, errs["/f.txt"], errCovPut.Error())
+	require.Equal(t, 1, tally()["xattr.error"])
+	require.Equal(t, 1, tally()["path.error"])
+	require.Zero(t, tally()["xattr.ok"])
+
+	fsys, err := snap.Filesystem()
+	require.NoError(t, err)
+	e, err := fsys.GetEntry("/f.txt")
+	require.NoError(t, err)
+	_, err = e.Xattr(fsys, "user.k")
+	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 // A read rate limit throttles the backup but must not alter what is stored.
