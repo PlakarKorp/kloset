@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"iter"
+	"math"
 	"math/big"
 	"math/bits"
 	"os"
@@ -1050,6 +1051,9 @@ func padmeLength(L uint32) (uint32, error) {
 
 	// Compute overhead as 2^(floor(bitLen/2)).
 	overhead := uint32(1 << (bitLen / 2))
+	if L > math.MaxUint32-overhead {
+		return 0, fmt.Errorf("%w: %d stored bytes leave no room for the read padding", ErrBlobTooLarge, L)
+	}
 
 	// Generate a random number r in [0, overhead)
 	rBig, err := rand.Int(rand.Reader, big.NewInt(int64(overhead)))
@@ -1086,7 +1090,7 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 
 	overhead, err := padmeLength(length)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("packfile %x at %d: %w", loc.Packfile, loc.Offset, err)
 	}
 
 	offsetDelta, err := randomShift(overhead)
