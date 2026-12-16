@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"bytes"
+	"math"
 	"testing"
 
 	"github.com/PlakarKorp/kloset/caching"
@@ -10,6 +11,7 @@ import (
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
+	"github.com/PlakarKorp/kloset/repository/state"
 	"github.com/PlakarKorp/kloset/resources"
 	ptesting "github.com/PlakarKorp/kloset/testing"
 	"github.com/stretchr/testify/require"
@@ -68,6 +70,24 @@ func TestGetBlobCeiling(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, stored, data)
+		})
+	}
+}
+
+func TestGetPackfileRangeLengthWrap(t *testing.T) {
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+
+	tests := []struct {
+		name   string
+		length uint32
+	}{
+		{"largest", math.MaxUint32},
+		{"shortest the padding can wrap", math.MaxUint32 - 1<<16 + 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := repo.GetPackfileRange(state.Location{Length: tt.length})
+			require.ErrorIs(t, err, repository.ErrBlobTooLarge)
 		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"iter"
+	"math"
 	"math/big"
 	"math/bits"
 	"os"
@@ -640,6 +641,15 @@ func (r *Repository) blobLimit(Type resources.Type) int64 {
 	}
 }
 
+// decodeError turns a decoder's EOF into ErrBlobCorrupted. Not %w: callers
+// take any EOF, wrapped or not, for the end of their data.
+func decodeError(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %v", ErrBlobCorrupted, err)
+	}
+	return err
+}
+
 // decodeBounded decodes buffer and fails with ErrBlobTooLarge instead of
 // returning more than limit bytes.
 func (r *Repository) decodeBounded(buffer []byte, limit int64) ([]byte, error) {
@@ -650,14 +660,14 @@ func (r *Repository) decodeBounded(buffer []byte, limit int64) ([]byte, error) {
 
 	rd, err := r.decode(io.NopCloser(bytes.NewBuffer(buffer)))
 	if err != nil {
-		return nil, err
+		return nil, decodeError(err)
 	}
 	// Closing releases the decoding goroutines when the read stops short.
 	defer rd.Close()
 
 	decoded, err := io.ReadAll(io.LimitReader(rd, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, decodeError(err)
 	}
 	if int64(len(decoded)) > limit {
 		return nil, fmt.Errorf("%w: %d stored bytes decode past %d bytes", ErrBlobTooLarge, len(buffer), limit)
@@ -1041,6 +1051,9 @@ func padmeLength(L uint32) (uint32, error) {
 
 	// Compute overhead as 2^(floor(bitLen/2)).
 	overhead := uint32(1 << (bitLen / 2))
+	if L > math.MaxUint32-overhead {
+		return 0, fmt.Errorf("%w: %d stored bytes leave no room for the read padding", ErrBlobTooLarge, L)
+	}
 
 	// Generate a random number r in [0, overhead)
 	rBig, err := rand.Int(rand.Reader, big.NewInt(int64(overhead)))
@@ -1077,7 +1090,7 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 
 	overhead, err := padmeLength(length)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("packfile %x at %d: %w", loc.Packfile, loc.Offset, err)
 	}
 
 	offsetDelta, err := randomShift(overhead)
@@ -1095,6 +1108,10 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 		Offset: offset + uint64(storage.STORAGE_HEADER_SIZE) - offsetDelta,
 		Length: realLen,
 	})
+	// a store may fail with the EOF of a connection that dropped
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("packfile %x at %d: %w: %v", loc.Packfile, loc.Offset, ErrShortRead, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1106,6 +1123,10 @@ func (r *Repository) GetPackfileRange(loc state.Location) ([]byte, error) {
 		span.Add(int64(n))
 	}
 	rd.Close()
+	// the trailing padding may run past the end of the packfile
+	if errors.Is(err, io.ErrUnexpectedEOF) && uint64(n) >= offsetDelta+uint64(length) {
+		err = nil
+	}
 	// not %w: callers take any EOF, wrapped or not, for the end of their data
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, fmt.Errorf("packfile %x at %d: %w: %v", loc.Packfile, loc.Offset, ErrShortRead, err)
