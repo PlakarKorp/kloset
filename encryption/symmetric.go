@@ -136,6 +136,7 @@ func NewDefaultConfiguration() *Configuration {
 // before anything authenticates the configuration.
 const (
 	kdfKeyLen           = 32 // AES-256 and keyed BLAKE3 take nothing else
+	kdfMinSaltLen       = 16 // PBKDF2 and scrypt panic on less in FIPS 140-only mode
 	maxArgon2idTime     = 4 * 4
 	maxArgon2idMemory   = 4 * 256 * 1024
 	maxScryptN          = 4 * (1 << 15)
@@ -206,6 +207,9 @@ func (params KDFParams) Validate() error {
 		if b.val < b.min || b.val > b.max {
 			return fmt.Errorf("invalid %s parameters: %s %d not in [%d, %d]", params.KDF, b.name, b.val, b.min, b.max)
 		}
+	}
+	if params.KDF != "ARGON2ID" && len(params.Salt) < kdfMinSaltLen {
+		return fmt.Errorf("invalid %s parameters: salt length %d below %d", params.KDF, len(params.Salt), kdfMinSaltLen)
 	}
 	return nil
 }
