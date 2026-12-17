@@ -49,7 +49,7 @@ func OpenSourceByPath(repo *repository.Repository, snapshotPath string) (SourceS
 
 	if sourceIdx != allSources && !(sourceIdx >= 0 && sourceIdx < len(snap.Header.Sources)) {
 		snap.Close()
-		return SourceSelection{}, fmt.Errorf("snapshot %s has no source %d", snapshotID, sourceIdx)
+		return SourceSelection{}, fmt.Errorf("snapshot %x has no source %d", snapshotID, sourceIdx)
 	}
 	var sources []*snapshot.SourceView
 	if sourceIdx == allSources {
