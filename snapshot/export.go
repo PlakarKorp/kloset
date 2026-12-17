@@ -308,14 +308,15 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 
 	wg.Wait() // wait the events reporting before exiting.
 
-	if err != nil {
-		return err
-	}
-
 	// the walk sets walkErr before closing records: read it after the drain.
 	for range records {
 		failed.Add(1)
 	}
+
+	if err != nil {
+		return err
+	}
+
 	if walkErr != nil {
 		return fmt.Errorf("%w: %w", ErrExportIncomplete, walkErr)
 	}
