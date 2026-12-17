@@ -284,12 +284,23 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 				i++
 
 				key, xattrmac := xattriter.Current()
+				if !strings.HasPrefix(key, pathname) {
+					continue
+				}
 				xattr, err := pvfs.ResolveXattr(xattrmac)
 				if err != nil {
 					pathError(pathname, fmt.Errorf("resolve xattr %q: %w", key, err))
 					continue
 				}
-				records <- connectors.NewXattr(xattr.Path, xattr.Name, xattr.Type,
+				xattrpath := path.Clean("/" + xattr.Path)
+				if xattrpath != pathname && !pathIsWithin(xattrpath, pathname) {
+					continue
+				}
+				xattrpath = strings.TrimPrefix(xattrpath, tostrip)
+				if !strings.HasPrefix(xattrpath, "/") {
+					xattrpath = "/" + xattrpath
+				}
+				records <- connectors.NewXattr(xattrpath, xattr.Name, xattr.Type,
 					func() (io.ReadCloser, error) {
 						return io.NopCloser(vfs.NewObjectReader(snap.repository, xattr.ResolvedObject, xattr.Size, -1)), nil
 					})

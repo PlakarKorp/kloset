@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -280,12 +281,12 @@ func xattrNodes(t *testing.T, snap *snapshot.Snapshot) ([]objects.MAC, []*btree.
 	return macs, nodes
 }
 
-func firstXattr(t *testing.T, snap *snapshot.Snapshot) (objects.MAC, objects.MAC) {
+func firstXattr(t *testing.T, snap *snapshot.Snapshot, from string) (objects.MAC, objects.MAC) {
 	t.Helper()
 	fs, err := snap.Filesystem()
 	require.NoError(t, err)
 	_, _, xattrs := fs.BTrees()
-	it, err := xattrs.ScanFrom("/")
+	it, err := xattrs.ScanFrom(from)
 	require.NoError(t, err)
 	require.True(t, it.Next())
 	_, entry := it.Current()
@@ -317,11 +318,11 @@ func TestExportFailsOnLostXattr(t *testing.T) {
 			return resources.RT_XATTR_NODE, macs[len(macs)-1], len(leaf.Keys)
 		}},
 		{"entry", 2, func(t *testing.T, snap *snapshot.Snapshot) (resources.Type, objects.MAC, int) {
-			entry, _ := firstXattr(t, snap)
+			entry, _ := firstXattr(t, snap, "/")
 			return resources.RT_XATTR_ENTRY, entry, 1
 		}},
 		{"object", 2, func(t *testing.T, snap *snapshot.Snapshot) (resources.Type, objects.MAC, int) {
-			_, object := firstXattr(t, snap)
+			_, object := firstXattr(t, snap, "/")
 			return resources.RT_OBJECT, object, 1
 		}},
 	}
@@ -367,6 +368,86 @@ func TestExportFailsOnLostXattr(t *testing.T) {
 			require.Len(t, exp.xattrs, tc.xattrs-lost)
 		})
 	}
+}
+
+// Export hands over only the xattrs of the exported subtree, under the
+// paths of their entries.
+func TestExportXattrsOfSubtree(t *testing.T) {
+	t.Parallel()
+	dirs := []string{"/dir/sub", "/dir/subway"}
+	files := []string{
+		"/dir/a.txt", "/dir/sub/b.txt", "/dir/sub/b.txt.bak", "/dir/sub/deep/c.txt",
+		"/dir/subway/f.txt", "/dir/zzz.txt", "/other/deep/d.txt", "/top.txt", "/zzz/e.txt",
+	}
+	links := map[string]string{"/one": "/dir/sub", "/two": "/one", "/f2": "/dir/sub/b.txt", "/f1": "/f2"}
+	unclean := []string{"/dir/sub/../out.txt", "/dir/sub/./in.txt"}
+	repo := covOnePackfilePerBlob(t)
+	snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+		for _, p := range files {
+			covWriteFile(t, w, p, "a file")
+		}
+		for name, target := range links {
+			require.NoError(t, w.Symlink(target, name, objects.FileInfo{Lmode: 0777}))
+		}
+		for _, p := range slices.Concat(dirs, files) {
+			require.NoError(t, w.Setxattr(p, "user.note", objects.AttributeExtended, strings.NewReader(p)))
+		}
+		// Setxattr would clean these
+		for _, p := range unclean {
+			w.records = append(w.records, connectors.NewXattr(p, "user.note", objects.AttributeExtended, func() (io.ReadCloser, error) {
+				return io.NopCloser(strings.NewReader(p)), nil
+			}))
+		}
+	})
+
+	// exported path to stored path
+	all := map[string]string{"/dir/out.txt": "/dir/sub/../out.txt", "/dir/sub/in.txt": "/dir/sub/./in.txt"}
+	for _, p := range slices.Concat(dirs, files) {
+		all[p] = p
+	}
+	sub := map[string]string{
+		"/": "/dir/sub", "/b.txt": "/dir/sub/b.txt", "/b.txt.bak": "/dir/sub/b.txt.bak",
+		"/deep/c.txt": "/dir/sub/deep/c.txt", "/in.txt": "/dir/sub/./in.txt",
+	}
+	file := map[string]string{"/b.txt": "/dir/sub/b.txt"}
+	tests := []struct {
+		export string
+		xattrs map[string]string
+	}{
+		{"/", all},
+		{"/dir/sub", sub},
+		{"/dir/sub/", sub},
+		{"/two", sub},
+		{"/dir/sub/b.txt", file},
+		{"/f1", file},
+		{"/top.txt", map[string]string{"/top.txt": "/top.txt"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.export, func(t *testing.T) {
+			want := map[string]string{}
+			for p, stored := range tc.xattrs {
+				want[p+"#user.note"] = stored
+			}
+			exp := newCovExporter(location.FLAG_EXPORTXATTR)
+			require.NoError(t, snap.Export(exp, tc.export, &snapshot.ExportOptions{}))
+			require.Equal(t, want, exp.xattrs)
+		})
+	}
+
+	// /zzz/e.txt comes after /dir/sub in the index
+	lost, _ := firstXattr(t, snap, "/zzz/e.txt")
+	truncatePackfile(t, repo, packfileOf(t, repo, resources.RT_XATTR_ENTRY, lost))
+	snap = reload(t, repo, snap)
+	err := snap.Export(newCovExporter(location.FLAG_EXPORTXATTR), "/", &snapshot.ExportOptions{})
+	require.ErrorIs(t, err, snapshot.ErrExportIncomplete)
+	err = snap.Export(newCovExporter(location.FLAG_EXPORTXATTR), "/dir/sub", &snapshot.ExportOptions{})
+	require.NoError(t, err)
+
+	lost, _ = firstXattr(t, snap, "/dir/sub")
+	truncatePackfile(t, repo, packfileOf(t, repo, resources.RT_XATTR_ENTRY, lost))
+	snap = reload(t, repo, snap)
+	err = snap.Export(newCovExporter(location.FLAG_EXPORTXATTR), "/dir/sub", &snapshot.ExportOptions{})
+	require.ErrorIs(t, err, snapshot.ErrExportIncomplete)
 }
 
 // A walk cut short fails the export, though the exporter saw no error.
