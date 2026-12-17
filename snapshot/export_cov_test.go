@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 
 	"github.com/PlakarKorp/integration-sdk/location"
+	"github.com/PlakarKorp/kloset/btree"
 	"github.com/PlakarKorp/kloset/connectors"
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
@@ -24,8 +26,9 @@ var errCovExport = errors.New("destination refused")
 // covExporter collects everything Export hands over, or refuses every
 // non-xattr record when failAll is set.
 type covExporter struct {
-	flags   location.Flags
-	failAll bool
+	flags    location.Flags
+	failAll  bool
+	onRecord func()
 
 	files  map[string]string
 	xattrs map[string]string
@@ -52,6 +55,9 @@ func (e *covExporter) Close(ctx context.Context) error { return nil }
 func (e *covExporter) Export(ctx context.Context, meta map[string]string, records <-chan *connectors.Record, results chan<- *connectors.Result) error {
 	defer close(results)
 	for record := range records {
+		if e.onRecord != nil {
+			e.onRecord()
+		}
 		if record.IsXattr {
 			data, err := io.ReadAll(record.Reader)
 			if err != nil {
@@ -174,13 +180,18 @@ func TestExportReportsExporterFailures(t *testing.T) {
 	require.Zero(t, seen["path.ok"])
 }
 
-// earlyExporter returns after its first record.
-type earlyExporter struct{ covExporter }
+// earlyExporter returns err after its first record and keeps the records channel.
+type earlyExporter struct {
+	covExporter
+	err     error
+	records <-chan *connectors.Record
+}
 
 func (e *earlyExporter) Export(ctx context.Context, meta map[string]string, records <-chan *connectors.Record, results chan<- *connectors.Result) error {
 	defer close(results)
+	e.records = records
 	results <- (<-records).Ok()
-	return nil
+	return e.err
 }
 
 // truncatePackfile cuts a packfile one byte into its first blob.
@@ -250,6 +261,114 @@ func TestExportDamagedSnapshot(t *testing.T) {
 	}
 }
 
+// xattrNodes returns the xattr index nodes and their MACs, root first, last leaf last.
+func xattrNodes(t *testing.T, snap *snapshot.Snapshot) ([]objects.MAC, []*btree.Node[string, objects.MAC, objects.MAC]) {
+	t.Helper()
+	fs, err := snap.Filesystem()
+	require.NoError(t, err)
+	var (
+		macs  []objects.MAC
+		nodes []*btree.Node[string, objects.MAC, objects.MAC]
+	)
+	it := fs.XattrNodes()
+	for it.Next() {
+		mac, node := it.Current()
+		macs = append(macs, mac)
+		nodes = append(nodes, node)
+	}
+	require.NoError(t, it.Err())
+	return macs, nodes
+}
+
+func firstXattr(t *testing.T, snap *snapshot.Snapshot) (objects.MAC, objects.MAC) {
+	t.Helper()
+	fs, err := snap.Filesystem()
+	require.NoError(t, err)
+	_, _, xattrs := fs.BTrees()
+	it, err := xattrs.ScanFrom("/")
+	require.NoError(t, err)
+	require.True(t, it.Next())
+	_, entry := it.Current()
+	x, err := fs.ResolveXattr(entry)
+	require.NoError(t, err)
+	return entry, x.Object
+}
+
+// An xattr that cannot be read fails the export, which still hands over the
+// others.
+func TestExportFailsOnLostXattr(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		xattrs int
+		// the blob to lose, and how many xattrs go with it
+		lose func(*testing.T, *snapshot.Snapshot) (resources.Type, objects.MAC, int)
+	}{
+		{"index root", 2, func(t *testing.T, snap *snapshot.Snapshot) (resources.Type, objects.MAC, int) {
+			macs, _ := xattrNodes(t, snap)
+			return resources.RT_XATTR_NODE, macs[0], 2
+		}},
+		// more xattrs than a node holds: the scan fails on its last leaf
+		{"index leaf", 60, func(t *testing.T, snap *snapshot.Snapshot) (resources.Type, objects.MAC, int) {
+			macs, nodes := xattrNodes(t, snap)
+			require.Greater(t, len(nodes), 2)
+			leaf := nodes[len(nodes)-1]
+			require.Empty(t, leaf.Pointers)
+			return resources.RT_XATTR_NODE, macs[len(macs)-1], len(leaf.Keys)
+		}},
+		{"entry", 2, func(t *testing.T, snap *snapshot.Snapshot) (resources.Type, objects.MAC, int) {
+			entry, _ := firstXattr(t, snap)
+			return resources.RT_XATTR_ENTRY, entry, 1
+		}},
+		{"object", 2, func(t *testing.T, snap *snapshot.Snapshot) (resources.Type, objects.MAC, int) {
+			_, object := firstXattr(t, snap)
+			return resources.RT_OBJECT, object, 1
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			all := map[string]string{}
+			repo := covOnePackfilePerBlob(t)
+			snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+				covWriteFile(t, w, "/a.txt", "a file")
+				for i := range tc.xattrs {
+					attr, value := fmt.Sprintf("user.%02d", i), fmt.Sprintf("value %02d", i)
+					require.NoError(t, w.Setxattr("/a.txt", attr, objects.AttributeExtended, strings.NewReader(value)))
+					all["/a.txt#"+attr] = value
+				}
+			})
+			rtype, mac, lost := tc.lose(t, snap)
+			truncatePackfile(t, repo, packfileOf(t, repo, rtype, mac))
+
+			snap = reload(t, repo, snap)
+			var (
+				failed []any
+				done   = make(chan struct{})
+				bus    = snap.AppContext().Events().Listen()
+			)
+			go func() {
+				defer close(done)
+				for e := range bus {
+					if e.Type == "path.error" {
+						failed = append(failed, e.Data["path"])
+					}
+				}
+			}()
+			exp := newCovExporter(location.FLAG_EXPORTXATTR)
+			err := snap.Export(exp, "/", &snapshot.ExportOptions{})
+			snap.AppContext().Events().Close()
+			<-done
+
+			require.ErrorIs(t, err, snapshot.ErrExportIncomplete)
+			require.Equal(t, []any{"/"}, failed)
+			require.Equal(t, map[string]string{"/a.txt": "a file"}, exp.files)
+			require.Subset(t, all, exp.xattrs)
+			require.Len(t, exp.xattrs, tc.xattrs-lost)
+		})
+	}
+}
+
 // A walk cut short fails the export, though the exporter saw no error.
 func TestExportWalkFails(t *testing.T) {
 	t.Parallel()
@@ -261,10 +380,63 @@ func TestExportWalkFails(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// A cancellation that comes after the walk fails the export too, and no xattr
+// is handed over.
+func TestExportCancelledBeforeXattrs(t *testing.T) {
+	t.Parallel()
+	snap := covExportSnapshot(t)
+
+	// walkdir order checks the context on the first entry only, and the full
+	// records buffer keeps the walk from being over by the first record.
+	require.Less(t, snap.AppContext().MaxConcurrency*2, 6)
+	exp := newCovExporter(location.FLAG_EXPORTXATTR | location.FLAG_WALKDIRORDER)
+	exp.onRecord = func() { snap.AppContext().Cancel(nil) }
+	err := snap.Export(exp, "/", &snapshot.ExportOptions{})
+	require.ErrorIs(t, err, snapshot.ErrExportIncomplete)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, exp.xattrs)
+}
+
 func TestExportExporterReturnsEarly(t *testing.T) {
 	t.Parallel()
 	snap := covExportSnapshot(t)
 
 	err := snap.Export(&earlyExporter{}, "/", &snapshot.ExportOptions{})
 	require.ErrorIs(t, err, snapshot.ErrExportIncomplete)
+}
+
+// When the exporter returns an error of its own, Export stops the walk and
+// hands the error back once the walk is over.
+func TestExportExporterFailsEarly(t *testing.T) {
+	t.Parallel()
+	const files = 1500 // above the 1000 entries between two context checks
+
+	orders := map[string]location.Flags{"dirpack": 0, "walkdir": location.FLAG_WALKDIRORDER}
+	for name, flags := range orders {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := ptesting.GenerateRepository(t, nil, nil, nil)
+			snap := covWriteSnapshot(t, repo, func(b *snapshot.Builder, w *covWriter) {
+				for i := range files {
+					covWriteFile(t, w, fmt.Sprintf("/%04d", i), "x")
+				}
+			})
+			tally, wait := listen(snap.AppContext().Events())
+
+			exp := &earlyExporter{covExporter: covExporter{flags: flags}, err: errCovExport}
+			err := snap.Export(exp, "/", &snapshot.ExportOptions{})
+			walkOver := false
+			select {
+			case _, more := <-exp.records:
+				walkOver = !more
+			default:
+			}
+			require.True(t, walkOver, "Export returned with the walk still going")
+			require.ErrorIs(t, err, errCovExport)
+
+			snap.AppContext().Events().Close()
+			wait()
+			require.Less(t, tally()["path"], files)
+		})
+	}
 }
