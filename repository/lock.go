@@ -3,6 +3,7 @@ package repository
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -49,7 +50,7 @@ func NewSharedLock(hostname string) *Lock {
 func NewLockFromStream(rd io.Reader) (*Lock, error) {
 	var lock Lock
 	if err := msgpack.NewDecoder(rd).Decode(&lock); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrLockUnreadable, err)
 	}
 
 	return &lock, nil
@@ -61,6 +62,25 @@ func (lock *Lock) SerializeToStream(w io.Writer) error {
 
 func (lock *Lock) IsStale() bool {
 	return time.Since(lock.Timestamp) >= LOCK_TTL
+}
+
+type LockError struct {
+	Id  objects.MAC
+	Err error
+}
+
+func (e *LockError) Error() string {
+	msg := fmt.Sprintf("repository lock %x: %s", e.Id, e.Err)
+	// Only when the object is garbage: a transport error must not send the
+	// operator off to delete a live lock.
+	if errors.Is(e.Err, ErrLockUnreadable) {
+		msg += "; if no other process is using the repository, delete this lock object from the store"
+	}
+	return msg
+}
+
+func (e *LockError) Unwrap() error {
+	return e.Err
 }
 
 type LockedRepository struct {
@@ -126,14 +146,14 @@ func (repo *Repository) lock(lockid objects.MAC, exclusive bool) (*LockedReposit
 
 			// Okay it was an actual error we can't proceed further
 			repo.DeleteLock(repo.AppContext(), l.lockid)
-			return nil, err
+			return nil, &LockError{Id: lockID, Err: err}
 		}
 
 		other, err := NewLockFromStream(rd)
 		rd.Close()
 		if err != nil {
 			repo.DeleteLock(repo.AppContext(), l.lockid)
-			return nil, err
+			return nil, &LockError{Id: lockID, Err: err}
 		}
 
 		/* Kick out stale locks */
