@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -117,6 +118,9 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 	records := make(chan *connectors.Record, snap.AppContext().MaxConcurrency*2)
 	results := make(chan *connectors.Result, snap.AppContext().MaxConcurrency*2)
 
+	ctx, cancel := context.WithCancel(snap.AppContext())
+	defer cancel()
+
 	var (
 		walkErr error
 		failed  atomic.Uint64
@@ -179,12 +183,12 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			}
 
 			walkOpts := &vfs.WalkDirpackOpts{ResolveObjects: true}
-			return pvfs.WalkDirpack(snap.AppContext(), pathname, walkOpts, fn)
+			return pvfs.WalkDirpack(ctx, pathname, walkOpts, fn)
 		}
 
 		walkErr = walkdirFn(func(entrypath string, e *vfs.Entry, err error) error {
 			if i%1000 == 0 {
-				if err := snap.AppContext().Err(); err != nil {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
 			}
@@ -249,7 +253,7 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 					}
 
 					if throttler != nil {
-						rd = throttler.WriteFromReadCloser(snap.AppContext(), rd)
+						rd = throttler.WriteFromReadCloser(ctx, rd)
 					}
 					return rd, nil
 				})
@@ -260,30 +264,34 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 			_, _, xattrtree := pvfs.BTrees()
 			xattriter, err := xattrtree.ScanFrom(pathname)
 			if err != nil {
-				/*
-				 * Fail silently, for now. We do not have a good
-				 * way of returning errors from here.
-				 */
+				pathError(pathname, fmt.Errorf("scan xattrs: %w", err))
 				return
 			}
 			i := 0
 			for xattriter.Next() {
 				if i%1024 == 0 {
-					if err := snap.AppContext().Err(); err != nil {
+					if err := ctx.Err(); err != nil {
+						if walkErr == nil {
+							walkErr = err
+						}
 						break
 					}
 				}
 				i++
 
-				_, xattrmac := xattriter.Current()
+				key, xattrmac := xattriter.Current()
 				xattr, err := pvfs.ResolveXattr(xattrmac)
 				if err != nil {
-					break
+					pathError(pathname, fmt.Errorf("resolve xattr %q: %w", key, err))
+					continue
 				}
 				records <- connectors.NewXattr(xattr.Path, xattr.Name, xattr.Type,
 					func() (io.ReadCloser, error) {
 						return io.NopCloser(vfs.NewObjectReader(snap.repository, xattr.ResolvedObject, xattr.Size, -1)), nil
 					})
+			}
+			if err := xattriter.Err(); err != nil {
+				pathError(pathname, fmt.Errorf("scan xattrs: %w", err))
 			}
 		}
 	}()
@@ -296,18 +304,22 @@ func (snap *Snapshot) Export(exp exporter.Exporter, pathname string, opts *Expor
 		meta[sctx[i].Key] = sctx[i].Value
 	}
 
-	err = exp.Export(snap.AppContext(), meta, records, results)
+	err = exp.Export(ctx, meta, records, results)
+	if err != nil {
+		cancel()
+	}
 
 	wg.Wait() // wait the events reporting before exiting.
-
-	if err != nil {
-		return err
-	}
 
 	// the walk sets walkErr before closing records: read it after the drain.
 	for range records {
 		failed.Add(1)
 	}
+
+	if err != nil {
+		return err
+	}
+
 	if walkErr != nil {
 		return fmt.Errorf("%w: %w", ErrExportIncomplete, walkErr)
 	}
