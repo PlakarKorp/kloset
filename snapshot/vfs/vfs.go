@@ -27,6 +27,8 @@ func init() {
 	versioning.Register(resources.RT_VFS_NODE, versioning.FromString(btree.NODE_VERSION))
 }
 
+var ErrLoop = errors.New("too many levels of symbolic links")
+
 type Score struct {
 	Key   string  `msgpack:"key" json:"key"`
 	Value float64 `msgpack:"value" json:"value"`
@@ -429,69 +431,72 @@ func (fsc *Filesystem) getEntryForBackup(entrypath string) (*Entry, error) {
 }
 
 func (fsc *Filesystem) getEntryFollow(entrypath string) (*Entry, error) {
-	csum, found, err := fsc.tree.Find(entrypath)
-	if err != nil {
+	// happy path: maybe the file just exists
+	entry, err := fsc.getEntryNoFollow(entrypath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 
-	var entry *Entry
-	if !found {
-		// try again, but this time resolving each component
-		// since there might be symlinks.
-		components := strings.Split(entrypath, "/")
-		wip := "/"
-		for _, c := range components {
-			new := path.Join(wip, c)
-			csum, found, err = fsc.tree.Find(new)
-			if err != nil {
-				return nil, err
-			}
-			if !found {
-				return nil, os.ErrNotExist
-			}
+	if entry != nil && (entry.FileInfo.Lmode&os.ModeSymlink) == 0 {
+		// we were lucky, we've found a non-symlink entry!
+		return entry, nil
+	}
 
-			entry, err = fsc.ResolveEntry(csum)
-			if err != nil {
-				return nil, err
-			}
-
-			if entry.FileInfo.Lmode&os.ModeSymlink == 0 {
-				wip = new
-				continue
-			}
-
-			// handle symlink
-			if path.IsAbs(entry.SymlinkTarget) {
-				wip = entry.SymlinkTarget
-			} else {
-				wip = path.Join(wip, entry.SymlinkTarget)
-			}
+	// slow path: no luck, either the file doesn't exist, and we have to
+	// walk every component of the path there could be symlinks in the
+	// middle, or the file exists but it's a symlink.
+	//
+	// NB: don't path.Clean() entry.SymlinkTarget!  We need to lazy
+	// evaluate all the ".." components.
+	if entry != nil {
+		if path.IsAbs(entry.SymlinkTarget) {
+			entrypath = entry.SymlinkTarget
+		} else {
+			entrypath = path.Dir(entrypath) + "/" + entry.SymlinkTarget
 		}
+		entry = nil // invalidate since we've found a symlink
+	}
+
+	var (
+		components = strings.Split(entrypath, "/")
+		current    = "/"
+		limit      = 40 // arbitrary ELOOP limit
+	)
+
+	for len(components) > 0 {
+		var c string
+		c, components = components[0], components[1:] // pop first component
+		if c == "" || c == "." {
+			continue
+		}
+
+		next := path.Join(current, c)
+		entry, err = fsc.getEntryNoFollow(next)
+		if err != nil {
+			return nil, err
+		}
+
+		if entry.FileInfo.Lmode&os.ModeSymlink == 0 {
+			current = next
+			continue
+		}
+
+		if limit--; limit == 0 {
+			return nil, ErrLoop
+		}
+
+		if path.IsAbs(entry.SymlinkTarget) {
+			current = "/"
+		}
+		components = append(strings.Split(entry.SymlinkTarget, "/"),
+			components...)
+		entry = nil // invalidate since we've found a symlink
 	}
 
 	if entry == nil {
-		entry, err = fsc.ResolveEntry(csum)
-		if err != nil {
-			return nil, err
-		}
+		return fsc.getEntryNoFollow(current)
 	}
 
-	if entry.FileInfo.Lmode&os.ModeSymlink == 0 {
-		return entry, nil
-	}
-
-	if path.IsAbs(entry.SymlinkTarget) {
-		entry, err = fsc.lookup(entry.SymlinkTarget)
-		if err != nil {
-			return nil, err
-		}
-		return entry, nil
-	}
-
-	entry, err = fsc.lookup(path.Join(path.Dir(entry.Path()), entry.SymlinkTarget))
-	if err != nil {
-		return nil, err
-	}
 	return entry, nil
 }
 
