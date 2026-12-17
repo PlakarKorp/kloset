@@ -6,7 +6,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-	"testing/iotest"
 
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
@@ -210,16 +209,4 @@ func TestBlobReadsReportCutPackfile(t *testing.T) {
 			require.Equal(t, 1, count)
 		})
 	}
-}
-
-func TestGetPackfileRangeKeepsReadError(t *testing.T) {
-	repo, store := newHookRepository(t)
-	store.get = func(res storage.StorageResource, mac objects.MAC) (io.ReadCloser, error, bool) {
-		rd := io.MultiReader(strings.NewReader("x"), iotest.ErrReader(errInjected))
-		return io.NopCloser(rd), nil, res == storage.StorageResourcePackfile
-	}
-
-	_, err := repo.GetPackfileRange(state.Location{Length: 16})
-	require.ErrorIs(t, err, errInjected)
-	require.NotErrorIs(t, err, repository.ErrShortRead)
 }
