@@ -262,6 +262,7 @@ func (snap *Snapshot) ListPackfiles() (iter.Seq2[objects.MAC, error], error) {
 		if !yield(getPackfileForBlobWithError(snap, resources.RT_XATTR_BTREE, snap.Header.Sources[0].VFS.Xattrs)) {
 			return
 		}
+		macs = macs[:0]
 		xattrIter := pvfs.XattrNodes()
 		for xattrIter.Next() {
 			mac, node := xattrIter.Current()
@@ -269,9 +270,22 @@ func (snap *Snapshot) ListPackfiles() (iter.Seq2[objects.MAC, error], error) {
 				return
 			}
 
-			for _, error := range node.Values {
-				if !yield(getPackfileForBlobWithError(snap, resources.RT_XATTR_ENTRY, error)) {
+			for _, entry := range node.Values {
+				if !yield(getPackfileForBlobWithError(snap, resources.RT_XATTR_ENTRY, entry)) {
 					return
+				}
+
+				macs = append(macs, repository.BlobReq{
+					Type: resources.RT_XATTR_ENTRY,
+					MAC:  entry,
+				})
+
+				if len(macs) >= batchSizeListPackfiles {
+					if !snap.batchVfsEntries(macs, yield) {
+						return
+					}
+
+					macs = macs[:0]
 				}
 			}
 		}
@@ -280,6 +294,10 @@ func (snap *Snapshot) ListPackfiles() (iter.Seq2[objects.MAC, error], error) {
 			if !yield(objects.MAC{}, fmt.Errorf("failed to walk the xattr tree: %w", err)) {
 				return
 			}
+		}
+
+		if !snap.batchVfsEntries(macs, yield) {
+			return
 		}
 
 		tree, err := snap.ContentTypeIdx()
@@ -399,35 +417,58 @@ func (snap *Snapshot) ListPackfiles() (iter.Seq2[objects.MAC, error], error) {
 	}, nil
 }
 
-// Looks up a batch of vfs entries, then batch lookup their objects if
-// any. Returns false on iteration stop.
+// entryObject returns the object a vfs or xattr entry points to, the zero
+// MAC if none.
+func entryObject(b repository.BlobResp) (objects.MAC, error) {
+	if b.Type == resources.RT_XATTR_ENTRY {
+		xattr, err := vfs.XattrFromBytes(b.Data)
+		if err != nil {
+			return objects.MAC{}, err
+		}
+		return xattr.Object, nil
+	}
+
+	vfsEntry, err := vfs.EntryFromBytes(b.Data)
+	if err != nil {
+		return objects.MAC{}, err
+	}
+	return vfsEntry.Object, nil
+}
+
+// Looks up a batch of vfs or xattr entries, then batch lookup their objects
+// if any. Returns false on iteration stop.
 func (snap *Snapshot) batchVfsEntries(macs []repository.BlobReq, yield func(objects.MAC, error) bool) bool {
 	var objectMacs []repository.BlobReq
 	for b, err := range snap.repository.GetBlobs(snap.AppContext(), macs, nil) {
+		kind := "vfs"
+		if b.Type == resources.RT_XATTR_ENTRY {
+			kind = "xattr"
+		}
+
 		if err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("failed to resolve vfs entry %x: %w", b.MAC, err)) {
+			if !yield(objects.MAC{}, fmt.Errorf("failed to resolve %s entry %x: %w", kind, b.MAC, err)) {
 				return false
 			}
 
 			continue
 		}
 
-		vfsEntry, err := vfs.EntryFromBytes(b.Data)
+		object, err := entryObject(b)
 		if err != nil {
-			if !yield(objects.MAC{}, fmt.Errorf("failed to decode vfs entry %x: %w", b.MAC, err)) {
+			if !yield(objects.MAC{}, fmt.Errorf("failed to decode %s entry %x: %w", kind, b.MAC, err)) {
 				return false
 			}
 
 			continue
 		}
 
-		if vfsEntry.HasObject() {
+		if object != (objects.MAC{}) {
 			objectMacs = append(objectMacs, repository.BlobReq{
 				Type: resources.RT_OBJECT,
-				MAC:  vfsEntry.Object,
+				MAC:  object,
 			})
 
-			if !yield(getPackfileForBlobWithError(snap, resources.RT_OBJECT, vfsEntry.Object)) {
+			if !yield(getPackfileForBlobWithError(snap, resources.RT_OBJECT, object)) {
 				return false
 			}
 		}

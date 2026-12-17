@@ -1,6 +1,16 @@
 package snapshot
 
-import "time"
+import (
+	"time"
+
+	"github.com/PlakarKorp/kloset/repository"
+)
+
+// RepositoryWriter exposes the builder's repository writer, so tests can
+// plant blobs before the backup writes them.
+func RepositoryWriter(b *Builder) *repository.RepositoryWriter {
+	return b.repository
+}
 
 // SetSourceRoot overrides the root computed by NewSource, so tests can
 // rebuild the layout left by builders that did not clean it.
