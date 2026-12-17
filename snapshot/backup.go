@@ -826,6 +826,12 @@ func (sc *sourceContext) makeBackupIndexes() (*sourceIndexes, error) {
 			return nil, fmt.Errorf("failed to make cow dirpack store %w", err)
 		}
 
+		sroot, _ := ps.SummaryIdxRoot()
+		summarystore, err := makeStore(resources.RT_BTREE_ROOT, resources.RT_BTREE_NODE, "summary", sroot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow summary store %w", err)
+		}
+
 		if bi.vfsidx, err = btree.FromStorage(1, vfsstore, vfs.PathCmp, 50); err != nil {
 			return nil, fmt.Errorf("failed to open vfs cow store %w", err)
 		}
@@ -844,6 +850,10 @@ func (sc *sourceContext) makeBackupIndexes() (*sourceIndexes, error) {
 
 		if bi.dirpackidx, err = btree.FromStorage(1, dirpackstore, strings.Compare, 50); err != nil {
 			return nil, fmt.Errorf("failed to open dirpack cow store %w", err)
+		}
+
+		if bi.summaryidx, err = btree.FromStorage(1, summarystore, strings.Compare, 50); err != nil {
+			return nil, fmt.Errorf("failed to open summary cow store %w", err)
 		}
 
 	} else {
@@ -871,6 +881,12 @@ func (sc *sourceContext) makeBackupIndexes() (*sourceIndexes, error) {
 		if err != nil {
 			return nil, err
 		}
+
+		summarystore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "summary")
+		if err != nil {
+			return nil, err
+		}
+
 		bi.vfsidx, err = btree.New(vfsstore, vfs.PathCmp, 50)
 		if err != nil {
 			return nil, err
@@ -891,15 +907,10 @@ func (sc *sourceContext) makeBackupIndexes() (*sourceIndexes, error) {
 		if bi.dirpackidx, err = btree.New(dirpackstore, strings.Compare, 50); err != nil {
 			return nil, err
 		}
-	}
 
-	summarystore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "summary")
-	if err != nil {
-		return nil, err
-	}
-
-	if bi.summaryidx, err = btree.New(summarystore, strings.Compare, 50); err != nil {
-		return nil, err
+		if bi.summaryidx, err = btree.New(summarystore, strings.Compare, 50); err != nil {
+			return nil, err
+		}
 	}
 
 	return bi, nil
@@ -1234,6 +1245,107 @@ func (sourceCtx *sourceContext) summarizeDirectory(parentSummary *vfs.Summary, p
 	return nil
 }
 
+func (sourceCtx *sourceContext) buildSummaryMerge(previousSummaryIdx *btree.BTree[string, objects.MAC, objects.MAC], builder *Builder, pathname string) (*vfs.Summary, error) {
+	currentSummary := &vfs.Summary{}
+	deltaSummary := &vfs.Summary{}
+
+	prev, ok, err := previousSummaryIdx.Find(pathname)
+	if err != nil {
+		return nil, err
+	}
+
+	if ok {
+		serializedSummary, err := sourceCtx.builder.repository.GetBlobBytes(resources.RT_VFS_SUMMARY, prev)
+		if err != nil {
+			return nil, err
+		}
+
+		currentSummary, err = vfs.SummaryFromBytes(serializedSummary)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for e, err := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
+		if err != nil {
+			return nil, err
+		}
+
+		switch e.Kind {
+		case scanlog.KindFile:
+			err := sourceCtx.summarizeFile(currentSummary, e.Summary)
+			if err != nil {
+				return nil, err
+			}
+
+			err = sourceCtx.summarizeFile(deltaSummary, e.Summary)
+			if err != nil {
+				return nil, err
+			}
+		case scanlog.KindDirectory:
+			_, ok, err := previousSummaryIdx.Find(e.Path)
+			if err != nil {
+				return nil, err
+			}
+
+			if !ok {
+				err := sourceCtx.summarizeDirectory(currentSummary, e.Path, e.Summary)
+				if err != nil {
+					return nil, err
+				}
+
+				err = sourceCtx.summarizeDirectory(deltaSummary, e.Path, e.Summary)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				prevDeltaSummary, err := vfs.SummaryFromBytes(e.Summary)
+				if err != nil {
+					return nil, err
+				}
+
+				currentSummary.UpdateBelow(prevDeltaSummary)
+				deltaSummary.UpdateBelow(prevDeltaSummary)
+			}
+		default:
+			return nil, fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+		}
+	}
+
+	errorsCount, err := sourceCtx.scanLog.CountDirectPathMACs(scanlog.KindError, pathname)
+	if err != nil {
+		return nil, err
+	}
+	currentSummary.Below.Errors += errorsCount
+	deltaSummary.Below.Errors += errorsCount
+
+	currentSummary.UpdateAverages()
+
+	serializedSummary, err := currentSummary.ToBytes()
+	if err != nil {
+		return nil, err
+	}
+
+	serializedDeltaSummary, err := deltaSummary.ToBytes()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := sourceCtx.scanLog.PutDirectorySummary(pathname, serializedDeltaSummary); err != nil {
+		return nil, err
+	}
+
+	summaryMAC := builder.repository.ComputeMAC(serializedSummary)
+	if err := sourceCtx.indexes.summaryidx.Update(pathname, summaryMAC); err != nil {
+		return nil, err
+	}
+	if err := builder.repository.PutBlobIfNotExists(resources.RT_VFS_SUMMARY, summaryMAC, serializedSummary, true); err != nil {
+		return nil, err
+	}
+
+	return currentSummary, nil
+}
+
 func (sourceCtx *sourceContext) buildSummary(builder *Builder, pathname string) (*vfs.Summary, error) {
 	currentSummary := &vfs.Summary{}
 
@@ -1292,9 +1404,25 @@ func (sourceCtx *sourceContext) buildSummaries(builder *Builder, directories []s
 		sourceCtx.builder.appContext.GetLogger().Trace("import", "building summary index took %s for %d entries", time.Since(t0), itemsCount)
 	}()
 
+	var previousSummaryIdx *btree.BTree[string, objects.MAC, objects.MAC]
+	if sourceCtx.source.PreviousSnap != nil {
+		var err error
+		previousSummaryIdx, err = sourceCtx.source.PreviousSnap.SummaryIdx()
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch previous summary: %w", err)
+		}
+	}
+
 	var rootSummary *vfs.Summary
 	for _, directory := range directories {
-		summary, err := sourceCtx.buildSummary(builder, directory)
+		var summary *vfs.Summary
+		var err error
+		if previousSummaryIdx != nil {
+			summary, err = sourceCtx.buildSummaryMerge(previousSummaryIdx, builder, directory)
+		} else {
+			summary, err = sourceCtx.buildSummary(builder, directory)
+		}
+
 		if err != nil {
 			return nil, err
 		}
@@ -1303,9 +1431,11 @@ func (sourceCtx *sourceContext) buildSummaries(builder *Builder, directories []s
 		}
 		itemsCount++
 	}
+
 	if rootSummary == nil {
 		return nil, fmt.Errorf("failed to build root summary !")
 	}
+
 	return rootSummary, nil
 }
 
