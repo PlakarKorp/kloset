@@ -459,25 +459,25 @@ func (fsc *Filesystem) getEntryFollow(entrypath string) (*Entry, error) {
 
 	var (
 		components = strings.Split(entrypath, "/")
-		wip        = "/"
+		current    = "/"
 		limit      = 40 // arbitrary ELOOP limit
-		c          string
 	)
 
 	for len(components) > 0 {
+		var c string
 		c, components = components[0], components[1:] // pop first component
 		if c == "" || c == "." {
 			continue
 		}
 
-		new := path.Join(wip, c)
-		entry, err = fsc.getEntryNoFollow(new)
+		next := path.Join(current, c)
+		entry, err = fsc.getEntryNoFollow(next)
 		if err != nil {
 			return nil, err
 		}
 
 		if entry.FileInfo.Lmode&os.ModeSymlink == 0 {
-			wip = new
+			current = next
 			continue
 		}
 
@@ -486,7 +486,7 @@ func (fsc *Filesystem) getEntryFollow(entrypath string) (*Entry, error) {
 		}
 
 		if path.IsAbs(entry.SymlinkTarget) {
-			wip = "/"
+			current = "/"
 		}
 		components = append(strings.Split(entry.SymlinkTarget, "/"),
 			components...)
@@ -494,7 +494,7 @@ func (fsc *Filesystem) getEntryFollow(entrypath string) (*Entry, error) {
 	}
 
 	if entry == nil {
-		return fsc.getEntryNoFollow(wip)
+		return fsc.getEntryNoFollow(current)
 	}
 
 	return entry, nil
