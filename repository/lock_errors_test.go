@@ -3,14 +3,36 @@ package repository_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"testing"
 
 	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
+	"github.com/PlakarKorp/kloset/resources"
+	"github.com/PlakarKorp/kloset/versioning"
 	"github.com/stretchr/testify/require"
 )
+
+const unreadableLockHint = "delete this lock object from the store"
+
+// requireLockError checks that err blames the lock otherID, and that it tells
+// the operator to delete it only when the lock is unreadable.
+func requireLockError(t *testing.T, err error, otherID objects.MAC, unreadable bool) {
+	t.Helper()
+	var lockErr *repository.LockError
+	require.True(t, errors.As(err, &lockErr), "got %v", err)
+	require.Equal(t, otherID, lockErr.Id)
+	require.Contains(t, err.Error(), fmt.Sprintf("%x", otherID))
+	require.Equal(t, unreadable, errors.Is(err, repository.ErrLockUnreadable))
+	if unreadable {
+		require.Contains(t, err.Error(), unreadableLockHint)
+	} else {
+		require.NotContains(t, err.Error(), unreadableLockHint)
+	}
+}
 
 func storeHasLock(t *testing.T, repo *repository.Repository, lockID objects.MAC) bool {
 	t.Helper()
@@ -66,6 +88,7 @@ func TestLockOtherLockUnreadable(t *testing.T) {
 	lockID := objects.RandomMAC()
 	lock, err := repo.LockShared(lockID)
 	require.ErrorIs(t, err, errInjected)
+	requireLockError(t, err, otherID, false)
 	require.Nil(t, lock)
 	require.False(t, storeHasLock(t, repo, lockID))
 	require.True(t, storeHasLock(t, repo, otherID))
@@ -102,9 +125,77 @@ func TestLockOtherLockCorrupt(t *testing.T) {
 
 	lockID := objects.RandomMAC()
 	lock, err := repo.LockShared(lockID)
-	require.Error(t, err)
+	requireLockError(t, err, otherID, true)
 	require.Nil(t, lock)
 	require.False(t, storeHasLock(t, repo, lockID))
+	require.True(t, storeHasLock(t, repo, otherID))
+}
+
+// Junk written straight to a lock slot, as any client of a tokenless server
+// can do, blocks both kinds of lock and names the object to remove.
+func TestLockOtherLockJunk(t *testing.T) {
+	for _, exclusive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exclusive=%v", exclusive), func(t *testing.T) {
+			repo, store := newHookRepository(t)
+
+			otherID := objects.RandomMAC()
+			_, err := store.Store.Put(context.Background(), storage.StorageResourceLock, 0, otherID,
+				bytes.NewReader([]byte("nineteen junk bytes")))
+			require.NoError(t, err)
+
+			lockID := objects.RandomMAC()
+			var lock *repository.LockedRepository
+			if exclusive {
+				lock, err = repo.LockExclusive(lockID)
+			} else {
+				lock, err = repo.LockShared(lockID)
+			}
+			requireLockError(t, err, otherID, true)
+			require.Nil(t, lock)
+			require.False(t, storeHasLock(t, repo, lockID))
+			require.True(t, storeHasLock(t, repo, otherID))
+		})
+	}
+}
+
+// A lock cut short after its envelope header is unreadable.
+func TestLockOtherLockTruncated(t *testing.T) {
+	repo, store := newHookRepository(t)
+	otherID := plantLock(t, repo, true, false)
+
+	rd, err := store.Store.Get(context.Background(), storage.StorageResourceLock, 0, otherID, nil)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(rd)
+	rd.Close()
+	require.NoError(t, err)
+	raw = raw[:storage.STORAGE_HEADER_SIZE+4]
+	_, err = store.Store.Put(context.Background(), storage.StorageResourceLock, 0, otherID, bytes.NewReader(raw))
+	require.NoError(t, err)
+
+	lockID := objects.RandomMAC()
+	lock, err := repo.LockShared(lockID)
+	requireLockError(t, err, otherID, true)
+	require.Nil(t, lock)
+	require.True(t, storeHasLock(t, repo, otherID))
+}
+
+// A lock from a newer release is not garbage: it blocks, without the hint.
+func TestLockOtherLockNewerVersion(t *testing.T) {
+	repo, store := newHookRepository(t)
+
+	current := versioning.GetCurrentVersion(resources.RT_LOCK)
+	newer := versioning.NewVersion(current.Major()+1, 0, 0)
+	rd, err := storage.Serialize(repo.GetMACHasher(), resources.RT_LOCK, newer, bytes.NewReader([]byte("from the future")))
+	require.NoError(t, err)
+
+	otherID := objects.RandomMAC()
+	_, err = store.Store.Put(context.Background(), storage.StorageResourceLock, 0, otherID, rd)
+	require.NoError(t, err)
+
+	lockID := objects.RandomMAC()
+	lock, err := repo.LockShared(lockID)
+	requireLockError(t, err, otherID, false)
+	require.Nil(t, lock)
 	require.True(t, storeHasLock(t, repo, otherID))
 }
 
