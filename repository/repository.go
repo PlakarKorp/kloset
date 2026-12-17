@@ -47,6 +47,7 @@ var (
 	ErrBlobCorrupted    = errors.New("blob corrupted")
 	ErrNotReadable      = errors.New("repository is not readable")
 	ErrShortRead        = errors.New("short read")
+	ErrLockUnreadable   = errors.New("lock unreadable")
 )
 
 // HasherPool pools hash.Hash instances
@@ -1469,7 +1470,7 @@ func (r *Repository) GetLock(ctx context.Context, lockID objects.MAC) (io.ReadCl
 	version, rd, err := storage.Deserialize(r.GetMACHasher(), resources.RT_LOCK, raw)
 	if err != nil {
 		raw.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrLockUnreadable, err)
 	}
 
 	if !versioning.IsCompatibleWithCurrentVersion(resources.RT_LOCK, version) {
@@ -1478,7 +1479,11 @@ func (r *Repository) GetLock(ctx context.Context, lockID objects.MAC) (io.ReadCl
 			version, versioning.GetCurrentVersion(resources.RT_LOCK))
 	}
 
-	return r.decode(rd)
+	decoded, err := r.decode(rd)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrLockUnreadable, err)
+	}
+	return decoded, nil
 }
 
 func (r *Repository) PutLock(ctx context.Context, lockID objects.MAC, rd io.Reader) (int64, error) {
