@@ -1619,7 +1619,7 @@ func (sourceCtx *sourceContext) buildDirpackMerge(builder *Builder, chunker *chu
 		}
 
 		// go to next entry and check again
-		typ, f, _, err, ok = nextDecodedFrame()
+		_, f, _, err, ok = nextDecodedFrame()
 		if err != nil {
 			pw.CloseWithError(err)
 			return objects.NilMac, err
