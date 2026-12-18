@@ -107,6 +107,42 @@ func TestIncrementalBackupUsesVFSCache(t *testing.T) {
 	require.NoError(t, second.Check("/", &snapshot.CheckOptions{}))
 }
 
+// TestIncrementalBackupUnreadableCache seeds a backup with a VFS cache whose
+// repository lost its packfiles: every lookup fails, and the backup must go
+// on as if nothing were cached.
+func TestIncrementalBackupUnreadableCache(t *testing.T) {
+	old := ptesting.GenerateRepository(t, nil, nil, nil)
+	first := backupOnce(t, old, "unreadable-1", nil, 0, incrementalTree)
+	defer first.Close()
+
+	firstFS, err := first.FilesystemWithCache()
+	require.NoError(t, err)
+	for mac, err := range old.ListPackfiles() {
+		require.NoError(t, err)
+		require.NoError(t, old.DeletePackfile(mac))
+	}
+
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	cached := backupOnce(t, repo, "unreadable-2", firstFS, 0, incrementalTree)
+	defer cached.Close()
+	uncached := backupOnce(t, repo, "unreadable-3", nil, 0, incrementalTree)
+	defer uncached.Close()
+
+	cachedFS, err := cached.Filesystem()
+	require.NoError(t, err)
+	uncachedFS, err := uncached.Filesystem()
+	require.NoError(t, err)
+	for _, p := range []string{"/", "/d", "/d/f.txt", "/d/lnk"} {
+		want, err := uncachedFS.GetEntryNoFollow(p)
+		require.NoError(t, err)
+		got, err := cachedFS.GetEntryNoFollow(p)
+		require.NoError(t, err)
+		require.Equal(t, want.MAC, got.MAC, "%s", p)
+	}
+
+	require.NoError(t, cached.Check("/", &snapshot.CheckOptions{}))
+}
+
 // closeNotifier closes done the first time the record is closed.
 type closeNotifier struct {
 	io.ReadCloser

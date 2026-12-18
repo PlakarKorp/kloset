@@ -304,7 +304,7 @@ func TestDecodeDirpackMap(t *testing.T) {
 	raw := dirpackOf(t, a, &Entry{ParentPath: "/data", FileInfo: objects.FileInfo{Lname: "sub", Lmode: os.ModeDir | 0755}})
 
 	fsc := &Filesystem{}
-	m, err := fsc.decodeDirpackMap(bytes.NewReader(raw))
+	m, err := fsc.decodeDirpackMap("/data", bytes.NewReader(raw))
 	require.NoError(t, err)
 	require.Len(t, m, 2)
 	require.Equal(t, "/data/a", m["a"].Path())
@@ -312,19 +312,29 @@ func TestDecodeDirpackMap(t *testing.T) {
 	require.Equal(t, "text/plain", m["a"].ContentType)
 	require.True(t, m["sub"].IsDir())
 	require.Equal(t, macOf(2), m["sub"].MAC)
-
-	m, err = fsc.decodeDirpackMap(bytes.NewReader(nil))
-	require.NoError(t, err)
-	require.Empty(t, m)
 }
 
-func TestDecodeDirpackMapTruncated(t *testing.T) {
-	rec := encodeDirpackEntry(t, fileIn("/data", "a"))
+// The map is held to the same rules as the listing.
+func TestDecodeDirpackMapRejectsMalformed(t *testing.T) {
+	raw := dirpackOf(t, fileIn("/data", "ok"), fileIn("/elsewhere", "a"))
 	fsc := &Filesystem{}
-	for _, cut := range []int{3, 7, len(rec) - 10} {
-		_, err := fsc.decodeDirpackMap(bytes.NewReader(rec[:cut]))
-		require.Error(t, err, "cut at %d", cut)
+	_, err := fsc.decodeDirpackMap("/data", bytes.NewReader(raw))
+	require.ErrorIs(t, err, ErrMalformedEntry)
+}
+
+// The shadow of an unclean importer root must not hide a real directory of
+// the same name.
+func TestDecodeDirpackMapSkipsUncleanRoot(t *testing.T) {
+	dir := func() *Entry {
+		return &Entry{ParentPath: "/data", FileInfo: objects.FileInfo{Lname: "data", Lmode: os.ModeDir | 0755}}
 	}
+	raw := dirpackOf(t, dir(), dir()) // the real one, then the shadow
+	fsc := &Filesystem{uncleanImporterRoot: &uncleanImporterRoot{key: "/data/", parent: "/data", name: "data", mac: macOf(2)}}
+
+	m, err := fsc.decodeDirpackMap("/data", bytes.NewReader(raw))
+	require.NoError(t, err)
+	require.Len(t, m, 1)
+	require.Equal(t, macOf(1), m["data"].MAC)
 }
 
 // Errors on the underlying reader are propagated, not mistaken for the end.
