@@ -2,6 +2,7 @@ package vfs_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	iofs "io/fs"
 	"math/rand/v2"
@@ -9,7 +10,9 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/PlakarKorp/kloset/compression"
 	"github.com/PlakarKorp/kloset/connectors"
+	"github.com/PlakarKorp/kloset/connectors/storage"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
 	"github.com/PlakarKorp/kloset/snapshot"
@@ -455,7 +458,12 @@ func randomContent(n int) []byte {
 // several chunks.
 func generateMultiChunk(t *testing.T, content []byte) *vfs.Filesystem {
 	t.Helper()
-	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+	return generateBlob(t, ptesting.GenerateRepository(t, nil, nil, nil), content)
+}
+
+// generateBlob stores content as /blob in a snapshot of repo.
+func generateBlob(t *testing.T, repo *repository.Repository, content []byte) *vfs.Filesystem {
+	t.Helper()
 	snap := ptesting.GenerateSnapshot(t, repo, nil,
 		ptesting.WithGenerator(func(ch chan<- *connectors.Record) {
 			ch <- dirRec("/")
@@ -556,6 +564,58 @@ func TestReadAtIndependentOfOffset(t *testing.T) {
 	rest, err := io.ReadAll(f)
 	require.NoError(t, err)
 	require.True(t, bytes.Equal(content[1000:], rest))
+}
+
+// compressibleContent is n bytes that compress well, no two chunks alike.
+func compressibleContent(n int) []byte {
+	b := make([]byte, n)
+	for i := 0; i+8 <= n; i += 4096 {
+		binary.BigEndian.PutUint64(b[i:], uint64(i))
+	}
+	return b
+}
+
+// compressedReader stores content in a compressing repository and opens it
+// without readahead, the way xattrs and dirpacks are read.
+func compressedReader(t *testing.T, content []byte) *vfs.ObjectReader {
+	t.Helper()
+	repo := ptesting.GenerateRepositoryWithConfig(t, nil, nil, nil, func(c *storage.Configuration) {
+		c.Compression = compression.NewDefaultConfiguration()
+		c.Chunking.MinSize, c.Chunking.NormalSize, c.Chunking.MaxSize = 64<<10, 256<<10, 1<<20
+	})
+	entry, err := generateBlob(t, repo, content).GetEntry("/blob")
+	require.NoError(t, err)
+	return vfs.NewObjectReader(repo, entry.ResolvedObject, entry.Size(), -1)
+}
+
+// One read of compressed data must not decode it all.
+func TestObjectReaderBoundsDecodedBytes(t *testing.T) {
+	const size = 64 << 20
+	rd := compressedReader(t, compressibleContent(size))
+
+	n, err := rd.Read(make([]byte, size))
+	require.NoError(t, err)
+	// 32 MiB and the chunk that crosses them
+	require.Less(t, n, 33<<20)
+}
+
+// Stopping a prefetch short of what was fetched loses no byte, from the
+// start or after a seek.
+func TestObjectReaderCompressed(t *testing.T) {
+	content := compressibleContent(72 << 20)
+	rd := compressedReader(t, content)
+	limit := int64(len(content)) + 1
+
+	got, err := io.ReadAll(io.LimitReader(rd, limit))
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(content, got))
+
+	off := len(content)/2 + 1
+	_, err = rd.Seek(int64(off), io.SeekStart)
+	require.NoError(t, err)
+	got, err = io.ReadAll(io.LimitReader(rd, limit))
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(content[off:], got))
 }
 
 func TestVfileClosedOperations(t *testing.T) {
