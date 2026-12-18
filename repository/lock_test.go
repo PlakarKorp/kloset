@@ -3,6 +3,8 @@ package repository_test
 import (
 	"bytes"
 	"io"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +66,19 @@ func TestLock(t *testing.T) {
 		invalidData := []byte("invalid data")
 		_, err := repository.NewLockFromStream(bytes.NewReader(invalidData))
 		require.Error(t, err)
+	})
+
+	t.Run("DeserializeOversized", func(t *testing.T) {
+		const size = 64 << 20
+		var buf bytes.Buffer
+		require.NoError(t, repository.NewSharedLock(strings.Repeat("x", size)).SerializeToStream(&buf))
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := repository.NewLockFromStream(&buf)
+		runtime.ReadMemStats(&after)
+		require.ErrorIs(t, err, repository.ErrLockUnreadable)
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(size))
 	})
 
 	t.Run("SerializeToInvalidWriter", func(t *testing.T) {

@@ -19,6 +19,9 @@ const LOCK_REFRESH_RATE = 5 * time.Minute
 const LOCK_TTL = 2 * LOCK_REFRESH_RATE
 const LOCK_VERSION = "1.0.0"
 
+// maxLockSize bounds the decoding of a lock, a hundred bytes plus a hostname.
+const maxLockSize = 64 << 10
+
 func init() {
 	versioning.Register(resources.RT_LOCK, versioning.FromString(LOCK_VERSION))
 }
@@ -49,7 +52,7 @@ func NewSharedLock(hostname string) *Lock {
 
 func NewLockFromStream(rd io.Reader) (*Lock, error) {
 	var lock Lock
-	if err := msgpack.NewDecoder(rd).Decode(&lock); err != nil {
+	if err := msgpack.NewDecoder(io.LimitReader(rd, maxLockSize)).Decode(&lock); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrLockUnreadable, err)
 	}
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/PlakarKorp/kloset/connectors/storage"
@@ -176,6 +177,23 @@ func TestLockOtherLockTruncated(t *testing.T) {
 	lock, err := repo.LockShared(lockID)
 	requireLockError(t, err, otherID, true)
 	require.Nil(t, lock)
+	require.True(t, storeHasLock(t, repo, otherID))
+}
+
+func TestLockOtherLockOversized(t *testing.T) {
+	repo, _ := newHookRepository(t)
+
+	buffer := &bytes.Buffer{}
+	require.NoError(t, repository.NewSharedLock(strings.Repeat("x", 1<<20)).SerializeToStream(buffer))
+	otherID := objects.RandomMAC()
+	_, err := repo.PutLock(context.Background(), otherID, buffer)
+	require.NoError(t, err)
+
+	lockID := objects.RandomMAC()
+	lock, err := repo.LockShared(lockID)
+	requireLockError(t, err, otherID, true)
+	require.Nil(t, lock)
+	require.False(t, storeHasLock(t, repo, lockID))
 	require.True(t, storeHasLock(t, repo, otherID))
 }
 
