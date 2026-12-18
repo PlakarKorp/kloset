@@ -104,22 +104,21 @@ func TestListDirectPathnames(t *testing.T) {
 	sl := newScanLog(t)
 	defer sl.Close()
 
-	mac := objects.MAC{50}
-	require.NoError(t, sl.PutDirectory("/parent", mac, []byte("parent")))
-	require.NoError(t, sl.PutDirectory("/parent/child1", mac, []byte("child1")))
-	require.NoError(t, sl.PutFile("/parent/file.txt", "text/plain", mac, []byte("file"), []byte("summary")))
-	require.NoError(t, sl.PutDirectory("/parent/child1/grandchild", mac, []byte("grandchild")))
+	require.NoError(t, sl.PutDirectory("/parent", objects.MAC{50}, []byte("parent")))
+	require.NoError(t, sl.PutDirectory("/parent/child1", objects.MAC{51}, []byte("child1")))
+	require.NoError(t, sl.PutFile("/parent/file.txt", "text/plain", objects.MAC{52}, []byte("file"), []byte("summary")))
+	require.NoError(t, sl.PutDirectory("/parent/child1/grandchild", objects.MAC{53}, []byte("grandchild")))
 
-	var names []string
+	macs := map[string]objects.MAC{}
 	for entry, err := range sl.ListDirectPathnames("/parent", false) {
 		require.NoError(t, err)
-		names = append(names, entry.Path)
+		macs[entry.Path] = entry.MAC
 	}
-	// Only direct children: child1 and file.txt
-	require.GreaterOrEqual(t, len(names), 2)
-	for _, n := range names {
-		require.NotEqual(t, "/parent/child1/grandchild", n)
-	}
+	// Only direct children, each with its own MAC.
+	require.Equal(t, map[string]objects.MAC{
+		"/parent/child1":   {51},
+		"/parent/file.txt": {52},
+	}, macs)
 }
 
 func TestPutPathMACAndGet(t *testing.T) {
