@@ -97,6 +97,11 @@ func (or *ObjectReader) prefetch() error {
 			return err
 		}
 		or.prefetchedObjoff++
+
+		// GetObjectContent bounds the stored bytes, not what they decode to.
+		if or.prefetchBuffer.Len() >= maxReadahead {
+			break
+		}
 	}
 
 	return nil
