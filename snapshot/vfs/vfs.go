@@ -2,7 +2,6 @@ package vfs
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"iter"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/PlakarKorp/kloset/btree"
 	"github.com/PlakarKorp/kloset/caching/lru"
+	"github.com/PlakarKorp/kloset/dirpack"
 	"github.com/PlakarKorp/kloset/iterator"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
@@ -570,32 +570,16 @@ const maxPayloadSize = 64 << 20
 
 func (fsc *Filesystem) decodeDirpackMap(rd io.Reader) (map[string]*Entry, error) {
 	cache := make(map[string]*Entry)
-	for {
-		_, siz, err := readDirPackHdr(rd)
+	for rec, err := range dirpack.NewReader(rd).All() {
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
 			return nil, err
-		}
-
-		if siz < uint32(len(objects.MAC{})) {
-			return nil, fmt.Errorf("%w: length %d shorter than its MAC", errMalformed, siz)
-		}
-
-		n := siz - uint32(len(objects.MAC{}))
-		if n > maxPayloadSize {
-			return nil, fmt.Errorf("%w: payload of %d bytes over %d", errMalformed, n, maxPayloadSize)
 		}
 
 		var entry Entry
-		lrd := io.LimitReader(rd, int64(n))
-		if err := msgpack.NewDecoder(lrd).Decode(&entry); err != nil {
+		if err := msgpack.Unmarshal(rec.Payload, &entry); err != nil {
 			return nil, err
 		}
-		if _, err := io.ReadFull(rd, entry.MAC[:]); err != nil {
-			return nil, err
-		}
+		entry.MAC = rec.MAC
 
 		// resolve object to extract content-type, nchunks and entropy
 		if entry.GetContentType() == "" && entry.HasObject() {

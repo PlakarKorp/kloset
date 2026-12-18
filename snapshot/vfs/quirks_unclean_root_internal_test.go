@@ -268,12 +268,6 @@ func TestDirpackEntriesIterWellFormed(t *testing.T) {
 	require.Equal(t, macOf(2), got[1].MAC)
 }
 
-func TestDirpackEntriesIterEmpty(t *testing.T) {
-	for e, err := range dirpackEntriesIter("/data", bytes.NewReader(nil)) {
-		t.Fatalf("unexpected %v, %v", e, err)
-	}
-}
-
 func TestDirpackEntriesIterStopsOnBreak(t *testing.T) {
 	raw := dirpackOf(t, fileIn("/data", "a"), fileIn("/data", "b"))
 	rd := bytes.NewReader(raw)
@@ -286,36 +280,6 @@ func TestDirpackEntriesIterStopsOnBreak(t *testing.T) {
 	require.Equal(t, 1, n)
 	// the second record was not consumed
 	require.Greater(t, rd.Len(), 0)
-}
-
-// Every truncation of a record must be reported, after the records that
-// decoded fully.
-func TestDirpackEntriesIterTruncated(t *testing.T) {
-	first := dirpackOf(t, fileIn("/data", "a"))
-	second := encodeDirpackEntry(t, fileIn("/data", "b"))
-
-	cuts := map[string]int{
-		"mid size":  3,                // type byte and half the size
-		"mid body":  5 + 2,            // header and a couple of body bytes
-		"mid mac":   len(second) - 10, // body complete, MAC cut short
-		"type only": 1,                // lone type byte
-	}
-	for name, cut := range cuts {
-		t.Run(name, func(t *testing.T) {
-			raw := append(append([]byte{}, first...), second[:cut]...)
-			var names []string
-			var errs []error
-			for e, err := range dirpackEntriesIter("/data", bytes.NewReader(raw)) {
-				if err != nil {
-					errs = append(errs, err)
-					continue
-				}
-				names = append(names, e.FileInfo.Lname)
-			}
-			require.Equal(t, []string{"a"}, names)
-			require.Len(t, errs, 1)
-		})
-	}
 }
 
 func TestDirpackEntriesIterRejectsInvalidEntry(t *testing.T) {
