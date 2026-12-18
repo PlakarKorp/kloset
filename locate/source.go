@@ -30,6 +30,26 @@ func ParseSnapshotSource(prefix string) (string, int, error) {
 	return tmp[0], sourceIdx, nil
 }
 
+func LocateSourceIndexes(prefix string, repo *repository.Repository, snapshotId string) ([]string, error) {
+	smac, err := LocateSnapshotByPrefix(repo, snapshotId)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := snapshot.Load(repo, smac)
+	if err != nil {
+		return nil, err
+	}
+	defer snap.Close()
+	var indexes []string
+	for _, sv := range snap.SourceViews() {
+		svIndex := fmt.Sprintf("%d", sv.Index())
+		if strings.HasPrefix(svIndex, prefix) {
+			indexes = append(indexes, svIndex)
+		}
+	}
+	return indexes, nil
+}
+
 func OpenSourceByPath(repo *repository.Repository, snapshotPath string) (SourceSelection, error) {
 	prefix, pathname := ParseSnapshotPath(snapshotPath)
 	prefix, sourceIdx, err := ParseSnapshotSource(prefix)
