@@ -87,3 +87,39 @@ func TestBlobFilterTypeMatters(t *testing.T) {
 	}
 	require.Less(t, hits, 50)
 }
+
+func TestScanCacheDeltaFilter(t *testing.T) {
+	cache := newScanCache(t)
+	macs := randomMACs(t, 3000)
+	pf := objects.MAC{0x01}
+
+	f := cache.DeltaFilter()
+	require.Zero(t, f.Count())
+
+	for _, mac := range macs[:1000] {
+		require.NoError(t, cache.PutDelta(resources.RT_CHUNK, mac, pf, []byte("d")))
+	}
+	batch := cache.NewScanBatch()
+	for _, mac := range macs[1000:2000] {
+		require.NoError(t, batch.PutDelta(resources.RT_CHUNK, mac, pf, []byte("d")))
+	}
+	require.NoError(t, batch.Commit())
+
+	for _, mac := range macs[:2000] {
+		n := 0
+		for range cache.GetDelta(resources.RT_CHUNK, mac) {
+			n++
+		}
+		require.Equal(t, 1, n)
+	}
+	for _, mac := range macs[2000:] {
+		for range cache.GetDelta(resources.RT_CHUNK, mac) {
+			t.Fatalf("unexpected delta for %x", mac)
+		}
+	}
+
+	f = cache.DeltaFilter()
+	for _, mac := range macs[:2000] {
+		require.True(t, f.MayContain(resources.RT_CHUNK, mac))
+	}
+}

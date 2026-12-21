@@ -8,12 +8,21 @@ import (
 	"github.com/PlakarKorp/kloset/resources"
 )
 
+// Define the size of the bloom filter that every ScanCache creates for its
+// deltas.
+//
+// 2 MiB (2^24 bits) stays under a 1% false positive rate up to about 1.7M
+// deltas and degrades past that (about 9% at 3M deltas and 23% at 4M).
+const scanDeltaFilterSize = 2 << 20
+
 type ScanCache struct {
 	kvcache
+	deltaFilter *BlobFilter
 }
 
 type ScanBatch struct {
 	Batch
+	deltaFilter *BlobFilter
 }
 
 func newScanCache(cons Constructor, snapshotID [32]byte) (*ScanCache, error) {
@@ -22,14 +31,23 @@ func newScanCache(cons Constructor, snapshotID [32]byte) (*ScanCache, error) {
 		return nil, err
 	}
 
-	return &ScanCache{kvcache{cache}}, nil
+	return &ScanCache{
+		kvcache:     kvcache{cache},
+		deltaFilter: NewBlobFilter(scanDeltaFilterSize),
+	}, nil
 }
 
 func (c *ScanCache) NewScanBatch() *ScanBatch {
-	return &ScanBatch{c.cache.NewBatch()}
+	return &ScanBatch{Batch: c.cache.NewBatch(), deltaFilter: c.deltaFilter}
+}
+
+// Return a filter of every delta written to this cache.
+func (c *ScanCache) DeltaFilter() *BlobFilter {
+	return c.deltaFilter
 }
 
 func (c *ScanBatch) PutDelta(blobType resources.Type, blobCsum, packfile objects.MAC, data []byte) error {
+	c.deltaFilter.Add(blobType, blobCsum)
 	return c.Put(fmt.Appendf(nil, "__delta__:%d:%x:%x", blobType, blobCsum, packfile), data)
 }
 
@@ -54,10 +72,17 @@ func (c *ScanCache) DelState(stateID objects.MAC) error {
 }
 
 func (c *ScanCache) GetDelta(blobType resources.Type, blobCsum objects.MAC) iter.Seq2[objects.MAC, []byte] {
+	// Every delta goes through PutDelta (of the cache or of one of its
+	// batches), which adds it to deltaFilter before writing it, so a filter
+	// miss proves the cache holds no delta for that blob.
+	if !c.deltaFilter.MayContain(blobType, blobCsum) {
+		return func(func(objects.MAC, []byte) bool) {}
+	}
 	return c.getObjectsWithMAC(fmt.Sprintf("__delta__:%d:%x:", blobType, blobCsum))
 }
 
 func (c *ScanCache) PutDelta(blobType resources.Type, blobCsum, packfile objects.MAC, data []byte) error {
+	c.deltaFilter.Add(blobType, blobCsum)
 	return c.put("__delta__", fmt.Sprintf("%d:%x:%x", blobType, blobCsum, packfile), data)
 }
 
