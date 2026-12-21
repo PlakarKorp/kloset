@@ -1,7 +1,6 @@
 package vfs
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/PlakarKorp/kloset/connectors"
+	"github.com/PlakarKorp/kloset/dirpack"
 	"github.com/PlakarKorp/kloset/iterator"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
@@ -282,17 +282,6 @@ func (e *Entry) getdentsVfs(fsc *Filesystem) (iter.Seq2[*Entry, error], error) {
 	}, nil
 }
 
-func readDirPackHdr(rd io.Reader) (typ uint8, siz uint32, err error) {
-	endian := binary.LittleEndian
-	if err = binary.Read(rd, endian, &typ); err != nil {
-		return
-	}
-	if err = binary.Read(rd, endian, &siz); err == io.EOF {
-		err = io.ErrUnexpectedEOF
-	}
-	return
-}
-
 func (e *Entry) getdentsDirpack(fsc *Filesystem) (iter.Seq2[*Entry, error], error) {
 	prefix := e.Path()
 
@@ -334,39 +323,18 @@ func (fsc *Filesystem) dirpackEntries(prefix string, objectMac objects.MAC) (ite
 // children of the directory at prefix.
 func dirpackEntriesIter(prefix string, rd io.Reader) iter.Seq2[*Entry, error] {
 	return func(yield func(*Entry, error) bool) {
-		for {
-			_, siz, err := readDirPackHdr(rd)
+		for rec, err := range dirpack.NewReader(rd).All() {
 			if err != nil {
-				if errors.Is(err, io.EOF) {
-					break
-				}
-
 				yield(nil, fmt.Errorf("failed to read: %w", err))
 				return
 			}
 
-			if siz < uint32(len(objects.MAC{})) {
-				yield(nil, fmt.Errorf("%w: length %d shorter than its MAC", errMalformed, siz))
-				return
-			}
-
-			n := siz - uint32(len(objects.MAC{}))
-			if n > maxPayloadSize {
-				yield(nil, fmt.Errorf("%w: payload of %d bytes over %d", errMalformed, n, maxPayloadSize))
-				return
-			}
-
 			var entry Entry
-			lrd := io.LimitReader(rd, int64(n))
-			err = msgpack.NewDecoder(lrd).Decode(&entry)
-			if err != nil {
+			if err := msgpack.Unmarshal(rec.Payload, &entry); err != nil {
 				yield(nil, fmt.Errorf("failed to read entry: %w", err))
 				return
 			}
-			if _, err := io.ReadFull(rd, entry.MAC[:]); err != nil {
-				yield(nil, fmt.Errorf("failed to read entry mac: %w", err))
-				return
-			}
+			entry.MAC = rec.MAC
 
 			if err := entry.validate(); err != nil {
 				yield(nil, err)
