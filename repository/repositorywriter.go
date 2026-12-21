@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PlakarKorp/integration-sdk"
@@ -22,9 +23,23 @@ type RepositoryWriter struct {
 
 	transactionMtx sync.RWMutex
 	deltaState     map[objects.MAC]*state.State
+	deltaFilter    *rwDeltaFilter
 
 	PackerManager  packer.PackerManagerInt
 	currentStateID objects.MAC
+}
+
+// Set of bloom filters used to let the repository writer skip expensive
+// local state lookups for blobs that are definitely not in it.  See
+// deltaFilterLacks() below.
+//
+// `filter' is built from the preexisting states.
+// `retired' are ScanCache's previous filters, retired at each checkpoint.
+type rwDeltaFilter struct {
+	filter  atomic.Pointer[caching.BlobFilter] // initial local state
+	retired []*caching.BlobFilter              // written deltas
+	stop    context.CancelFunc
+	built   chan struct{}
 }
 
 type RepositoryType int
@@ -68,6 +83,15 @@ func (r *Repository) newRepositoryWriter(cache *caching.ScanCache, id objects.MA
 	// XXX: Better placement for this
 	go rw.PackerManager.Run()
 
+	// Create and populate the initial filter in the background as loading
+	// many entries from the local database could be quite expensive.
+	ctx, cancel := context.WithCancel(rw.AppContext())
+	rw.deltaFilter = &rwDeltaFilter{
+		stop:  cancel,
+		built: make(chan struct{}),
+	}
+	go rw.populateDeltaFilter(ctx)
+
 	return &rw
 }
 
@@ -88,6 +112,11 @@ func (rw *RepositoryWriter) RotateTransaction(newCache *caching.ScanCache, oldSt
 
 func (rw *RepositoryWriter) RemoveTransaction(stateID objects.MAC) {
 	rw.transactionMtx.Lock()
+	// Keep answering for the deltas of `ds' merged into the local state
+	// after every checkpoint.
+	if ds, ok := rw.deltaState[stateID]; ok {
+		rw.deltaFilter.retired = append(rw.deltaFilter.retired, ds.DeltaFilter())
+	}
 	delete(rw.deltaState, stateID)
 	rw.transactionMtx.Unlock()
 }
@@ -98,9 +127,14 @@ func (rw *RepositoryWriter) CommitTransaction(oldStateID objects.MAC) error {
 		rw.Logger().Trace("repository", "CommitTransaction(): %s", time.Since(t0))
 	}()
 
+	// Do not leave the population running past the commit.
+	rw.deltaFilter.stop()
+	<-rw.deltaFilter.built
+
 	err := rw.internalCommit(rw.deltaState[oldStateID], oldStateID)
 	rw.transactionMtx.Lock()
 	rw.deltaState = nil
+	rw.deltaFilter = nil
 	rw.currentStateID = objects.NilMac
 	rw.transactionMtx.Unlock()
 
@@ -150,7 +184,11 @@ func (rw *RepositoryWriter) BlobExists(Type resources.Type, mac objects.MAC) boo
 			return true
 		}
 	}
+	lacks := rw.deltaFilterLacks(Type, mac)
 	rw.transactionMtx.RUnlock()
+	if lacks {
+		return false
+	}
 
 	return rw.state.BlobExists(Type, mac)
 }
@@ -354,4 +392,39 @@ func (rw *RepositoryWriter) PutPtarPackfile(packfile *packer.PackWriter) error {
 	}
 
 	return rw.currentDeltaState().PutPackfile(rw.currentStateID, mac)
+}
+
+// Populate filter from the local state
+func (rw *RepositoryWriter) populateDeltaFilter(ctx context.Context) {
+	df := rw.deltaFilter
+	defer close(df.built)
+
+	t0 := time.Now()
+	f, err := rw.state.BuildDeltaFilter(ctx)
+	if err != nil {
+		rw.Logger().Trace("repositorywriter", "local delta filter not built: %v", err)
+		return
+	}
+	df.filter.Store(f)
+	rw.Logger().Trace("repositorywriter", "local delta filter: %d deltas, %d bits, %s", f.Count(), f.Bits(), time.Since(t0))
+}
+
+// Report whether the blob is definitely not in the local state.
+//
+// MUST be called with transactionMtx held.
+func (rw *RepositoryWriter) deltaFilterLacks(Type resources.Type, mac objects.MAC) bool {
+	df := rw.deltaFilter
+	if df == nil {
+		return false
+	}
+	filter := df.filter.Load()
+	if filter == nil || filter.MayContain(Type, mac) {
+		return false
+	}
+	for _, rf := range df.retired {
+		if rf.MayContain(Type, mac) {
+			return false
+		}
+	}
+	return true
 }
