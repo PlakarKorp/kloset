@@ -1,7 +1,6 @@
 package vfs
 
 import (
-	"errors"
 	"io"
 	"io/fs"
 	"iter"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/PlakarKorp/kloset/btree"
 	"github.com/PlakarKorp/kloset/caching/lru"
-	"github.com/PlakarKorp/kloset/dirpack"
 	"github.com/PlakarKorp/kloset/iterator"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
@@ -551,7 +549,7 @@ func (fsc *Filesystem) loadDirpackMapByMAC(parentPath string, objectMac objects.
 	//rd := NewObjectReader(fsc.repo, obj, size, -1)
 	rd := NewObjectReader(fsc.repo, obj, size, 8<<20)
 
-	m, err := fsc.decodeDirpackMap(rd)
+	m, err := fsc.decodeDirpackMap(parentPath, rd)
 	if err != nil {
 		return nil, err
 	}
@@ -561,25 +559,12 @@ func (fsc *Filesystem) loadDirpackMapByMAC(parentPath string, objectMac objects.
 	return m, nil
 }
 
-// errMalformed is returned when a frame is malformed.
-var errMalformed = errors.New("malformed dirpack frame")
-
-// maxPayloadSize is the maximum accepted size for a frame.  It
-// mirrors the maximum size for the serialized vfs entry.
-const maxPayloadSize = 64 << 20
-
-func (fsc *Filesystem) decodeDirpackMap(rd io.Reader) (map[string]*Entry, error) {
+func (fsc *Filesystem) decodeDirpackMap(prefix string, rd io.Reader) (map[string]*Entry, error) {
 	cache := make(map[string]*Entry)
-	for rec, err := range dirpack.NewReader(rd).All() {
+	for entry, err := range fsc.skipUncleanImporterRoot(prefix, dirpackEntriesIter(prefix, rd)) {
 		if err != nil {
 			return nil, err
 		}
-
-		var entry Entry
-		if err := msgpack.Unmarshal(rec.Payload, &entry); err != nil {
-			return nil, err
-		}
-		entry.MAC = rec.MAC
 
 		// resolve object to extract content-type, nchunks and entropy
 		if entry.GetContentType() == "" && entry.HasObject() {
@@ -603,7 +588,7 @@ func (fsc *Filesystem) decodeDirpackMap(rd io.Reader) (map[string]*Entry, error)
 			entry.Chunks = uint64(len(obj.Chunks))
 		}
 
-		cache[entry.Name()] = &entry
+		cache[entry.Name()] = entry
 	}
 
 	return cache, nil
