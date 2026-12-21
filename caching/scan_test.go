@@ -21,48 +21,7 @@ func TestScanCache(t *testing.T) {
 	cache, err := manager.Scan(snapshotID)
 	require.NoError(t, err)
 
-	// down below we close and re-open cache
-	defer func() { cache.Close() }()
-
-	// Test file operations
-	t.Run("File Operations", func(t *testing.T) {
-		source := 1
-		file := "/test/file.txt"
-		data := []byte("test file data")
-
-		// Test PutFile
-		err := cache.PutFile(source, file, data)
-		require.NoError(t, err)
-
-		// Test GetFile
-		retrievedData, err := cache.GetFile(source, file)
-		require.NoError(t, err)
-		require.Equal(t, data, retrievedData)
-
-		// Test GetFile with non-existent file
-		_, err = cache.GetFile(source, "/non/existent/file.txt")
-		require.NoError(t, err) // Returns nil, nil for non-existent files
-	})
-
-	// Test directory operations
-	t.Run("Directory Operations", func(t *testing.T) {
-		source := 1
-		directory := "/test/directory"
-		data := []byte("test directory data")
-
-		// Test PutDirectory
-		err := cache.PutDirectory(source, directory, data)
-		require.NoError(t, err)
-
-		// Test GetDirectory
-		retrievedData, err := cache.GetDirectory(source, directory)
-		require.NoError(t, err)
-		require.Equal(t, data, retrievedData)
-
-		// Test GetDirectory with non-existent directory
-		_, err = cache.GetDirectory(source, "/non/existent/directory")
-		require.NoError(t, err) // Returns nil, nil for non-existent directories
-	})
+	defer cache.Close()
 
 	// Test state operations that should panic
 	t.Run("State Operations Panic", func(t *testing.T) {
@@ -76,11 +35,6 @@ func TestScanCache(t *testing.T) {
 		// Test HasState (should panic)
 		require.Panics(t, func() {
 			cache.HasState(stateID)
-		})
-
-		// Test GetState (should panic)
-		require.Panics(t, func() {
-			cache.GetState(stateID)
 		})
 
 		// Test GetStates (should panic)
@@ -255,46 +209,5 @@ func TestScanCache(t *testing.T) {
 			}
 		}
 		require.True(t, found)
-	})
-
-	// Test key enumeration
-	t.Run("Key Enumeration", func(t *testing.T) {
-		// Clear the cache by closing and reopening it
-		cache.Close()
-		cache, err = manager.Scan(snapshotID)
-		require.NoError(t, err)
-
-		// Add some test data
-		err := cache.PutFile(1, "/test/file1.txt", []byte("data1"))
-		require.NoError(t, err)
-		err = cache.PutFile(1, "/test/file2.txt", []byte("data2"))
-		require.NoError(t, err)
-		err = cache.PutFile(2, "/test/file3.txt", []byte("data3"))
-		require.NoError(t, err)
-
-		// Test forward enumeration
-		keys := make(map[string][]byte)
-		for key, value := range cache.EnumerateKeysWithPrefix("__file__:1:", false) {
-			keys[key] = value
-		}
-		require.Len(t, keys, 2)
-		expected := map[string][]byte{"/test/file1.txt": []byte("data1"), "/test/file2.txt": []byte("data2")}
-		for k, v := range expected {
-			require.Contains(t, keys, k)
-			require.Equal(t, v, keys[k])
-		}
-
-		// Test reverse enumeration
-		keys = make(map[string][]byte)
-		for key, value := range cache.EnumerateKeysWithPrefix("__file__:1:", true) {
-			valCopy := make([]byte, len(value))
-			copy(valCopy, value)
-			keys[key] = valCopy
-		}
-		require.Len(t, keys, 2)
-		for k, v := range expected {
-			require.Contains(t, keys, k)
-			require.Equal(t, v, keys[k])
-		}
 	})
 }

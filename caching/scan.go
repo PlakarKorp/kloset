@@ -29,32 +29,8 @@ func (c *ScanCache) NewScanBatch() *ScanBatch {
 	return &ScanBatch{c.cache.NewBatch()}
 }
 
-func (c *ScanCache) PutFile(source int, file string, data []byte) error {
-	return c.put("__file__", fmt.Sprintf("%d:%s", source, file), data)
-}
-
-func (c *ScanCache) GetFile(source int, file string) ([]byte, error) {
-	return c.get("__file__", fmt.Sprintf("%d:%s", source, file))
-}
-
-func (c *ScanBatch) PutDirectory(source int, directory string, data []byte) error {
-	return c.Put(fmt.Appendf(nil, "__directory__:%d:%s", source, directory), data)
-}
-
-func (c *ScanBatch) PutFile(source int, file string, data []byte) error {
-	return c.Put(fmt.Appendf(nil, "__file__:%d:%s", source, file), data)
-}
-
 func (c *ScanBatch) PutDelta(blobType resources.Type, blobCsum, packfile objects.MAC, data []byte) error {
 	return c.Put(fmt.Appendf(nil, "__delta__:%d:%x:%x", blobType, blobCsum, packfile), data)
-}
-
-func (c *ScanCache) PutDirectory(source int, directory string, data []byte) error {
-	return c.put("__directory__", fmt.Sprintf("%d:%s", source, directory), data)
-}
-
-func (c *ScanCache) GetDirectory(source int, directory string) ([]byte, error) {
-	return c.get("__directory__", fmt.Sprintf("%d:%s", source, directory))
 }
 
 func (c *ScanCache) PutState(stateID objects.MAC, data []byte) error {
@@ -63,10 +39,6 @@ func (c *ScanCache) PutState(stateID objects.MAC, data []byte) error {
 
 func (c *ScanCache) HasState(stateID objects.MAC) (bool, error) {
 	panic("HasState should never be used on the ScanCache backend")
-}
-
-func (c *ScanCache) GetState(stateID objects.MAC) ([]byte, error) {
-	panic("GetState should never be used on the ScanCache backend")
 }
 
 func (c *ScanCache) GetLatestState() (objects.MAC, error) {
@@ -147,18 +119,6 @@ func (c *ScanCache) GetConfiguration(key string) ([]byte, error) {
 
 func (c *ScanCache) GetConfigurations() iter.Seq[[]byte] {
 	return c.getObjects("__configuration__:")
-}
-
-func (c *ScanCache) EnumerateKeysWithPrefix(prefix string, reverse bool) iter.Seq2[string, []byte] {
-	l := len(prefix)
-
-	return func(yield func(string, []byte) bool) {
-		for key, val := range c.cache.Scan([]byte(prefix), reverse) {
-			if !yield(string(key)[l:], val) {
-				return
-			}
-		}
-	}
 }
 
 // Those two are only to construct deltas, when working with the local state we
