@@ -125,23 +125,6 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 		}
 	}
 
-	fs, err := src.Filesystem()
-	if err != nil {
-		return err
-	}
-
-	// Do not do the "is store part of the import" detection, we are in a sync,
-	// not in a backup.
-	dst.noSkipSelf = true
-	imp := &syncImporter{
-		root: src.Header.GetSource(0).Importer.Directory,
-		typ:  src.Header.GetSource(0).Importer.Type,
-		//origin: fmt.Sprintf("%s-%s-%x", uuid.NewString(), src.repository.Configuration().RepositoryID, src.Header.Identifier),
-		origin: src.Header.GetSource(0).Importer.Origin,
-		fs:     fs,
-		src:    src,
-	}
-
 	// copy rather than alias the source header: the builder appends its own
 	// source to it, which must not leak into src
 	hdr := *src.Header
@@ -152,19 +135,16 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 	hdr.Sources = nil
 	dst.Header = &hdr
 
-	source, err := NewSource(dst.AppContext(), imp)
-	if err != nil {
-		return err
-	}
-
 	// Import labels its events "backup"; relabel to "synchronize".
 	syncEmitter := dst.Emitter("synchronize")
 	dst.emitter = syncEmitter
 	defer syncEmitter.Close()
 
+	dst.noSkipSelf = true
+
 	// the total is known up front, so publish it like backup/export do.
 	var fileCount, dirCount, symlinkCount, totalSize uint64
-	for _, sv := range src.sourceViews {
+	for _, sv := range src.SourceViews() {
 		summary := sv.Summary()
 		fileCount += summary.Directory.Files + summary.Below.Files
 		dirCount += summary.Directory.Directories + summary.Below.Directories
@@ -184,32 +164,21 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 	// Reset both per snapshot so they stay in step across snapshots.
 	src.repository.IOStats().Reset()
 	dst.repository.IOStats().Reset()
-	srcSampler := iostat.NewSampler(syncEmitter, dst.AppContext().IOStatsInterval,
+
+	srcSampler := iostat.NewSampler(dst.emitter, dst.AppContext().IOStatsInterval,
 		iostat.ScopedTracker{Name: "source-storage", T: src.repository.IOStats()},
 	)
 	srcSampler.Start(dst.AppContext())
-
-	if err := dst.Import(source); err != nil {
-		srcSampler.Stop()
-		return err
+	for _, sv := range src.SourceViews() {
+		if err := synchronizeSourceView(sv, dst); err != nil {
+			srcSampler.Stop()
+			return err
+		}
 	}
 	srcSampler.Stop()
 
-	if len(imp.src.Header.Sources) != len(dst.Header.Sources) {
+	if len(src.Header.Sources) != len(dst.Header.Sources) {
 		return fmt.Errorf("synchronization failed: source count mismatch")
-	}
-
-	var srcErrors, dstErrors uint64
-	for i := 0; i < len(imp.src.sourceViews); i++ {
-		srcSummary := imp.src.Header.GetSource(i).Summary
-		dstSummary := dst.Header.GetSource(i).Summary
-		srcErrors += srcSummary.Directory.Errors + srcSummary.Below.Errors
-		dstErrors += dstSummary.Directory.Errors + dstSummary.Below.Errors
-	}
-
-	if dstErrors != srcErrors {
-		dst.repository.PackerManager.Wait()
-		return fmt.Errorf("synchronization failed: source errors %d, destination errors %d", srcErrors, dstErrors)
 	}
 
 	if !dst.builderOptions.NoCommit {
@@ -218,4 +187,41 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 		_, err := dst.PutSnapshot()
 		return err
 	}
+}
+
+func synchronizeSourceView(sv *SourceView, dst *Builder) error {
+	fs, err := sv.Filesystem()
+	if err != nil {
+		return err
+	}
+	snap := sv.snapshot
+
+	imp := &syncImporter{
+		root:   sv.Header().Importer.Directory,
+		typ:    sv.Header().Importer.Type,
+		origin: sv.Header().Importer.Origin,
+		fs:     fs,
+		src:    snap,
+	}
+
+	source, err := NewSource(dst.AppContext(), imp)
+	if err != nil {
+		return err
+	}
+
+	if err := dst.Import(source); err != nil {
+		return err
+	}
+
+	srcSummary := sv.Summary()
+	dstSummary := dst.Header.GetSource(sv.sourceIndex).Summary
+	srcErrors := srcSummary.Directory.Errors + srcSummary.Below.Errors
+	dstErrors := dstSummary.Directory.Errors + dstSummary.Below.Errors
+
+	if dstErrors != srcErrors {
+		dst.repository.PackerManager.Wait()
+		return fmt.Errorf("synchronization failed: source errors %d, destination errors %d", srcErrors, dstErrors)
+	}
+
+	return nil
 }
