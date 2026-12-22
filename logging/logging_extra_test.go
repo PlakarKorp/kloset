@@ -185,3 +185,65 @@ func TestEnableTracingMultiple(t *testing.T) {
 		t.Errorf("expected no output for delta, got %q", out.String())
 	}
 }
+
+func TestControlCharacters(t *testing.T) {
+	levels := map[string]func(*logging.Logger, string, ...interface{}){
+		"info: ":  (*logging.Logger).Info,
+		"warn: ":  (*logging.Logger).Warn,
+		"error: ": (*logging.Logger).Error,
+		"debug: ": (*logging.Logger).Debug,
+		"trace: subsys: ": func(l *logging.Logger, format string, args ...interface{}) {
+			l.Trace("subsys", format, args...)
+		},
+	}
+
+	tests := []struct {
+		name string
+		arg  string
+		want string
+	}{
+		{"escape sequence", "\x1b[2K\rfake line", `\x1b[2K\rfake line`},
+		{"newline", "one\ntwo", `one\ntwo`},
+		{"C0 and DEL", "a\x00\a\t\x7fb", `a\x00\a\t\x7fb`},
+		{"C1", "a\u009b31mb", `a\u009b31mb`},
+		{"C1 as a raw byte", "a\x9b31mb", "a\ufffd31mb"},
+		{"plain", `C:\dir "quoted" 100%`, `C:\dir "quoted" 100%`},
+		{"non-ASCII", "café 日本語\u3000🙂", "café 日本語\u3000🙂"},
+	}
+
+	for prefix, log := range levels {
+		for _, tt := range tests {
+			t.Run(prefix+tt.name, func(t *testing.T) {
+				var out bytes.Buffer
+				l := logging.NewLogger(&out, &out)
+				l.EnableInfo()
+				l.EnableTracing("subsys")
+				log(l, "lock: %s", tt.arg)
+				if want := prefix + "lock: " + tt.want + "\n"; out.String() != want {
+					t.Errorf("got %q, want %q", out.String(), want)
+				}
+			})
+		}
+	}
+
+	t.Run("trailing newline of the format", func(t *testing.T) {
+		var out bytes.Buffer
+		l := logging.NewLogger(&out, &out)
+		l.Warn("no repairs needed\n")
+		if out.String() != "warn: no repairs needed\n" {
+			t.Errorf("got %q", out.String())
+		}
+	})
+
+	t.Run("Printf, Stdout and Stderr write as given", func(t *testing.T) {
+		var out bytes.Buffer
+		l := logging.NewLogger(&out, &out)
+		styled := "\x1b[32m✓\x1b[0m one\ntwo\n"
+		l.Printf("%s", styled)
+		l.Stdout("%s", styled)
+		l.Stderr("%s", styled)
+		if out.String() != styled+styled+styled {
+			t.Errorf("got %q", out.String())
+		}
+	})
+}
