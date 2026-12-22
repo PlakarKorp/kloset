@@ -1,6 +1,7 @@
 package caching_test
 
 import (
+	"context"
 	"crypto/rand"
 	"sync"
 	"testing"
@@ -122,4 +123,49 @@ func TestScanCacheDeltaFilter(t *testing.T) {
 	for _, mac := range macs[:2000] {
 		require.True(t, f.MayContain(resources.RT_CHUNK, mac))
 	}
+}
+
+func TestSQLStateBuildDeltaFilter(t *testing.T) {
+	st := newSQLState(t)
+
+	f, err := st.BuildDeltaFilter(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 0, f.Count())
+
+	// More than one page, over two packfiles and two types, so the keyset
+	// paging crosses type and packfile boundaries.
+	macs := randomMACs(t, 10_000)
+	inTx(t, st, func(tx *caching.SQLStateTx) error {
+		for i, mac := range macs {
+			typ := resources.RT_CHUNK
+			if i%3 == 0 {
+				typ = resources.RT_OBJECT
+			}
+			pf := objects.MAC{byte(i % 2)}
+			if err := tx.PutDelta(typ, mac, pf, uint64(i), 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	f, err = st.BuildDeltaFilter(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, len(macs), f.Count())
+	for i, mac := range macs {
+		typ := resources.RT_CHUNK
+		if i%3 == 0 {
+			typ = resources.RT_OBJECT
+		}
+		require.True(t, f.MayContain(typ, mac), "delta %d missing", i)
+	}
+}
+
+func TestSQLStateBuildDeltaFilterCancelled(t *testing.T) {
+	st := newSQLState(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := st.BuildDeltaFilter(ctx)
+	require.ErrorIs(t, err, context.Canceled)
 }
