@@ -1,11 +1,13 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"math"
 	"mime"
@@ -26,12 +28,14 @@ import (
 	"github.com/PlakarKorp/kloset/iostat"
 	"github.com/PlakarKorp/kloset/logging"
 	"github.com/PlakarKorp/kloset/objects"
+	"github.com/PlakarKorp/kloset/repository"
 	"github.com/PlakarKorp/kloset/resources"
 	"github.com/PlakarKorp/kloset/snapshot/header"
 	"github.com/PlakarKorp/kloset/snapshot/scanlog"
 	"github.com/PlakarKorp/kloset/snapshot/vfs"
 	"github.com/PlakarKorp/kloset/throttle"
 	"github.com/gabriel-vasile/mimetype"
+	"github.com/vmihailenco/msgpack/v5"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -769,62 +773,144 @@ func (snap *Builder) tmpCacheDir() string {
 	return path.Join(snap.AppContext().CacheDir, caching.CACHE_VERSION, fmt.Sprintf("dbstorer-%x", snap.Header.Identifier))
 }
 
-func (snap *Builder) makeBackupIndexes() (*sourceIndexes, error) {
+func (sc *sourceContext) makeBackupIndexes() (*sourceIndexes, error) {
 	bi := &sourceIndexes{}
 
-	vfsstore, err := caching.NewSQLiteDBStore[string, objects.MAC](snap.tmpCacheDir(), "vfs")
-	if err != nil {
-		return nil, err
+	makeStore := func(rootType, nodeType resources.Type, name string, btreeRoot objects.MAC) (btree.Storer[string, int, objects.MAC], error) {
+		rd, err := sc.builder.repository.GetBlob(rootType, btreeRoot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch btreeRoot %w", err)
+		}
+
+		backing := repository.NewRepositoryStore[string, objects.MAC](sc.builder.repository.Repository, nodeType)
+
+		var root btree.BTree[string, objects.MAC, objects.MAC]
+		if err := msgpack.NewDecoder(rd).Decode(&root); err != nil {
+			return nil, fmt.Errorf("failed to decode btreeRoot %w", err)
+		}
+
+		cowStore, err := caching.NewCowSQLiteDBStore(sc.builder.tmpCacheDir(), name, root.Root, backing)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create cowsqlite store %w", err)
+		}
+
+		return cowStore, nil
+
 	}
 
-	summarystore, err := caching.NewSQLiteDBStore[string, objects.MAC](snap.tmpCacheDir(), "summary")
-	if err != nil {
-		return nil, err
-	}
+	if ps := sc.source.PreviousSnap; ps != nil {
+		vfsstore, err := makeStore(resources.RT_VFS_BTREE, resources.RT_VFS_NODE, "vfs", ps.Header.Sources[0].VFS.Root)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow vfs store %w", err)
+		}
 
-	errstore, err := caching.NewSQLiteDBStore[string, objects.MAC](snap.tmpCacheDir(), "error")
-	if err != nil {
-		return nil, err
-	}
+		errstore, err := makeStore(resources.RT_ERROR_BTREE, resources.RT_ERROR_NODE, "error", ps.Header.Sources[0].VFS.Errors)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow err store %w", err)
+		}
 
-	xattrstore, err := caching.NewSQLiteDBStore[string, objects.MAC](snap.tmpCacheDir(), "xattr")
-	if err != nil {
-		return nil, err
-	}
+		xattrstore, err := makeStore(resources.RT_XATTR_BTREE, resources.RT_XATTR_NODE, "xattr", ps.Header.Sources[0].VFS.Xattrs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow xattr store %w", err)
+		}
 
-	ctstore, err := caching.NewSQLiteDBStore[string, objects.MAC](snap.tmpCacheDir(), "contenttype")
-	if err != nil {
-		return nil, err
-	}
+		ctroot, _ := ps.ContentTypeIdxRoot()
+		ctstore, err := makeStore(resources.RT_BTREE_ROOT, resources.RT_BTREE_NODE, "contenttype", ctroot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow ctindex store %w", err)
+		}
 
-	dirpackstore, err := caching.NewSQLiteDBStore[string, objects.MAC](snap.tmpCacheDir(), "dirpack")
-	if err != nil {
-		return nil, err
-	}
+		dproot, _ := ps.DirPackRoot()
+		dirpackstore, err := makeStore(resources.RT_BTREE_ROOT, resources.RT_BTREE_NODE, "dirpack", dproot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow dirpack store %w", err)
+		}
 
-	bi.vfsidx, err = btree.New(vfsstore, vfs.PathCmp, 50)
-	if err != nil {
-		return nil, err
-	}
+		sroot, _ := ps.SummaryIdxRoot()
+		summarystore, err := makeStore(resources.RT_BTREE_ROOT, resources.RT_BTREE_NODE, "summary", sroot)
+		if err != nil {
+			return nil, fmt.Errorf("failed to make cow summary store %w", err)
+		}
 
-	if bi.summaryidx, err = btree.New(summarystore, strings.Compare, 50); err != nil {
-		return nil, err
-	}
+		if bi.vfsidx, err = btree.FromStorage(1, vfsstore, vfs.PathCmp, 50); err != nil {
+			return nil, fmt.Errorf("failed to open vfs cow store %w", err)
+		}
 
-	if bi.erridx, err = btree.New(errstore, strings.Compare, 50); err != nil {
-		return nil, err
-	}
+		if bi.erridx, err = btree.FromStorage(1, errstore, strings.Compare, 50); err != nil {
+			return nil, fmt.Errorf("failed to open err cow store %w", err)
+		}
 
-	if bi.xattridx, err = btree.New(xattrstore, vfs.PathCmp, 50); err != nil {
-		return nil, err
-	}
+		if bi.xattridx, err = btree.FromStorage(1, xattrstore, vfs.PathCmp, 50); err != nil {
+			return nil, fmt.Errorf("failed to open xattr cow store %w", err)
+		}
 
-	if bi.ctidx, err = btree.New(ctstore, strings.Compare, 50); err != nil {
-		return nil, err
-	}
+		if bi.ctidx, err = btree.FromStorage(1, ctstore, strings.Compare, 50); err != nil {
+			return nil, fmt.Errorf("failed to open ctindex cow store %w", err)
+		}
 
-	if bi.dirpackidx, err = btree.New(dirpackstore, strings.Compare, 50); err != nil {
-		return nil, err
+		if bi.dirpackidx, err = btree.FromStorage(1, dirpackstore, strings.Compare, 50); err != nil {
+			return nil, fmt.Errorf("failed to open dirpack cow store %w", err)
+		}
+
+		if bi.summaryidx, err = btree.FromStorage(1, summarystore, strings.Compare, 50); err != nil {
+			return nil, fmt.Errorf("failed to open summary cow store %w", err)
+		}
+
+	} else {
+		vfsstore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "vfs")
+		if err != nil {
+			return nil, err
+		}
+
+		errstore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "error")
+		if err != nil {
+			return nil, err
+		}
+
+		xattrstore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "xattr")
+		if err != nil {
+			return nil, err
+		}
+
+		ctstore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "contenttype")
+		if err != nil {
+			return nil, err
+		}
+
+		dirpackstore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "dirpack")
+		if err != nil {
+			return nil, err
+		}
+
+		summarystore, err := caching.NewSQLiteDBStore[string, objects.MAC](sc.builder.tmpCacheDir(), "summary")
+		if err != nil {
+			return nil, err
+		}
+
+		bi.vfsidx, err = btree.New(vfsstore, vfs.PathCmp, 50)
+		if err != nil {
+			return nil, err
+		}
+
+		if bi.erridx, err = btree.New(errstore, strings.Compare, 50); err != nil {
+			return nil, err
+		}
+
+		if bi.xattridx, err = btree.New(xattrstore, vfs.PathCmp, 50); err != nil {
+			return nil, err
+		}
+
+		if bi.ctidx, err = btree.New(ctstore, strings.Compare, 50); err != nil {
+			return nil, err
+		}
+
+		if bi.dirpackidx, err = btree.New(dirpackstore, strings.Compare, 50); err != nil {
+			return nil, err
+		}
+
+		if bi.summaryidx, err = btree.New(summarystore, strings.Compare, 50); err != nil {
+			return nil, err
+		}
 	}
 
 	return bi, nil
@@ -842,6 +928,17 @@ func (snap *Builder) prepareSourceContext(source *Source) (*sourceContext, error
 		vfsCache = nil
 	}
 
+	if source.PreviousSnap != nil {
+		fs, err := source.PreviousSnap.Filesystem()
+		if err != nil {
+			return nil, err
+		}
+
+		// XXX(math): Fix this by moving Source to hold a SourceView rather than
+		// a snapshot.
+		source.PreviousSnap.sourceViews[0].fs = fs
+	}
+
 	sourceCtx := &sourceContext{
 		builder:     snap,
 		source:      source,
@@ -850,7 +947,7 @@ func (snap *Builder) prepareSourceContext(source *Source) (*sourceContext, error
 		scanLog:     scanLog,
 	}
 
-	if bi, err := snap.makeBackupIndexes(); err != nil {
+	if bi, err := sourceCtx.makeBackupIndexes(); err != nil {
 		return nil, err
 	} else {
 		sourceCtx.indexes = bi
@@ -1148,6 +1245,107 @@ func (sourceCtx *sourceContext) summarizeDirectory(parentSummary *vfs.Summary, p
 	return nil
 }
 
+func (sourceCtx *sourceContext) buildSummaryMerge(previousSummaryIdx *btree.BTree[string, objects.MAC, objects.MAC], builder *Builder, pathname string) (*vfs.Summary, error) {
+	currentSummary := &vfs.Summary{}
+	deltaSummary := &vfs.Summary{}
+
+	prev, ok, err := previousSummaryIdx.Find(pathname)
+	if err != nil {
+		return nil, err
+	}
+
+	if ok {
+		serializedSummary, err := sourceCtx.builder.repository.GetBlobBytes(resources.RT_VFS_SUMMARY, prev)
+		if err != nil {
+			return nil, err
+		}
+
+		currentSummary, err = vfs.SummaryFromBytes(serializedSummary)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	for e, err := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
+		if err != nil {
+			return nil, err
+		}
+
+		switch e.Kind {
+		case scanlog.KindFile:
+			err := sourceCtx.summarizeFile(currentSummary, e.Summary)
+			if err != nil {
+				return nil, err
+			}
+
+			err = sourceCtx.summarizeFile(deltaSummary, e.Summary)
+			if err != nil {
+				return nil, err
+			}
+		case scanlog.KindDirectory:
+			_, ok, err := previousSummaryIdx.Find(e.Path)
+			if err != nil {
+				return nil, err
+			}
+
+			if !ok {
+				err := sourceCtx.summarizeDirectory(currentSummary, e.Path, e.Summary)
+				if err != nil {
+					return nil, err
+				}
+
+				err = sourceCtx.summarizeDirectory(deltaSummary, e.Path, e.Summary)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				prevDeltaSummary, err := vfs.SummaryFromBytes(e.Summary)
+				if err != nil {
+					return nil, err
+				}
+
+				currentSummary.UpdateBelow(prevDeltaSummary)
+				deltaSummary.UpdateBelow(prevDeltaSummary)
+			}
+		default:
+			return nil, fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+		}
+	}
+
+	errorsCount, err := sourceCtx.scanLog.CountDirectPathMACs(scanlog.KindError, pathname)
+	if err != nil {
+		return nil, err
+	}
+	currentSummary.Below.Errors += errorsCount
+	deltaSummary.Below.Errors += errorsCount
+
+	currentSummary.UpdateAverages()
+
+	serializedSummary, err := currentSummary.ToBytes()
+	if err != nil {
+		return nil, err
+	}
+
+	serializedDeltaSummary, err := deltaSummary.ToBytes()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := sourceCtx.scanLog.PutDirectorySummary(pathname, serializedDeltaSummary); err != nil {
+		return nil, err
+	}
+
+	summaryMAC := builder.repository.ComputeMAC(serializedSummary)
+	if err := sourceCtx.indexes.summaryidx.Update(pathname, summaryMAC); err != nil {
+		return nil, err
+	}
+	if err := builder.repository.PutBlobIfNotExists(resources.RT_VFS_SUMMARY, summaryMAC, serializedSummary, true); err != nil {
+		return nil, err
+	}
+
+	return currentSummary, nil
+}
+
 func (sourceCtx *sourceContext) buildSummary(builder *Builder, pathname string) (*vfs.Summary, error) {
 	currentSummary := &vfs.Summary{}
 
@@ -1206,9 +1404,25 @@ func (sourceCtx *sourceContext) buildSummaries(builder *Builder, directories []s
 		sourceCtx.builder.appContext.GetLogger().Trace("import", "building summary index took %s for %d entries", time.Since(t0), itemsCount)
 	}()
 
+	var previousSummaryIdx *btree.BTree[string, objects.MAC, objects.MAC]
+	if sourceCtx.source.PreviousSnap != nil {
+		var err error
+		previousSummaryIdx, err = sourceCtx.source.PreviousSnap.SummaryIdx()
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch previous summary: %w", err)
+		}
+	}
+
 	var rootSummary *vfs.Summary
 	for _, directory := range directories {
-		summary, err := sourceCtx.buildSummary(builder, directory)
+		var summary *vfs.Summary
+		var err error
+		if previousSummaryIdx != nil {
+			summary, err = sourceCtx.buildSummaryMerge(previousSummaryIdx, builder, directory)
+		} else {
+			summary, err = sourceCtx.buildSummary(builder, directory)
+		}
+
 		if err != nil {
 			return nil, err
 		}
@@ -1217,13 +1431,23 @@ func (sourceCtx *sourceContext) buildSummaries(builder *Builder, directories []s
 		}
 		itemsCount++
 	}
+
 	if rootSummary == nil {
 		return nil, fmt.Errorf("failed to build root summary !")
 	}
+
 	return rootSummary, nil
 }
 
 func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers.Chunker, chkId int, pathname string) (objects.MAC, error) {
+	if sourceCtx.source.PreviousSnap != nil {
+		return sourceCtx.buildDirpackMerge(builder, chunker, chkId, pathname)
+	} else {
+		return sourceCtx.buildDirpackNormal(builder, chunker, chkId, pathname)
+	}
+}
+
+func (sourceCtx *sourceContext) buildDirpackNormal(builder *Builder, chunker *chunkers.Chunker, chkId int, pathname string) (objects.MAC, error) {
 	pr, pw := io.Pipe()
 	resCh := make(chan chunkifyResult, 1)
 
@@ -1255,6 +1479,148 @@ func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers
 
 		default:
 			err := fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+	}
+
+	pw.Close()
+	res := <-resCh
+	if res.err != nil {
+		return objects.NilMac, fmt.Errorf("chunkify failed for %s: %w", pathname, res.err)
+	}
+
+	return res.mac, nil
+}
+
+func (sourceCtx *sourceContext) buildDirpackMerge(builder *Builder, chunker *chunkers.Chunker, chkId int, pathname string) (objects.MAC, error) {
+	pr, pw := io.Pipe()
+	resCh := make(chan chunkifyResult, 1)
+
+	go func() {
+		mac, err := builder.chunkifyDirpack(chunker, chkId, pr)
+		resCh <- chunkifyResult{mac: mac, err: err}
+	}()
+
+	prevFrames, err := sourceCtx.source.PreviousSnap.sourceViews[0].fs.LoadDirpackMapFrames(pathname)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
+		// This is a new directory so no dirpack in the previous snapshot, fake
+		// it with an empty iterator so that we construct it from our current
+		// scanlog.
+		prevFrames = func(func([]byte, error) bool) {}
+	}
+	nextFrame, stop := iter.Pull2(prevFrames)
+	defer stop()
+
+	// Sorry not sorry
+	nextDecodedFrame := func() (uint8, []byte, string, error, bool) {
+		f, err, ok := nextFrame()
+		if err != nil {
+			return 0, nil, "", err, ok
+		}
+
+		if !ok {
+			return 0, nil, "", nil, ok
+		}
+
+		rd := bytes.NewReader(f)
+		typ, siz, err := vfs.ReadDirPackHdr(rd)
+		var entry vfs.Entry
+		lrd := io.LimitReader(rd, int64(siz-uint32(len(entry.MAC))))
+		err = msgpack.NewDecoder(lrd).Decode(&entry)
+		if err != nil {
+			return 0, nil, "", err, ok
+		}
+
+		return typ, f, entry.FileInfo.Lname, nil, ok
+	}
+
+	typ, f, lname, err, ok := nextDecodedFrame()
+	if err != nil {
+		pw.CloseWithError(err)
+		return objects.NilMac, err
+	}
+
+	for e := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
+		if err := builder.AppContext().Err(); err != nil {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
+		// Current entry is after those entries, just push them back
+		for ok && path.Join(pathname, lname) < e.Path {
+			if _, err := pw.Write(f); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			// go to next entry and check again
+			typ, f, lname, err, ok = nextDecodedFrame()
+			if err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+		}
+
+		if ok && path.Join(pathname, lname) == e.Path {
+			// We only allow adding new directories for now. Changing type is
+			// never possible.
+			// Overwriting files will come later because it means you need to
+			// handle summaries, and ctidx with deletion.
+			if e.Kind == scanlog.KindFile || e.Kind != scanlog.EntryKind(typ) {
+				err = fmt.Errorf("collision during merge of vfs %s", e.Path)
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			if _, err := pw.Write(f); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			typ, f, lname, err, ok = nextDecodedFrame()
+			if err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+			continue
+		}
+
+		switch e.Kind {
+		case scanlog.KindFile:
+			if err := writeFrame(builder, pw, TypeVFSFile, e.Payload); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+		case scanlog.KindDirectory:
+			if err := writeFrame(builder, pw, TypeVFSDirectory, e.Payload); err != nil {
+				pw.CloseWithError(err)
+				return objects.NilMac, err
+			}
+
+		default:
+			err := fmt.Errorf("unexpected entry kind %d for path %q", e.Kind, e.Path)
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+	}
+
+	// There might still be more entries that sort after us
+	for ok {
+		if _, err := pw.Write(f); err != nil {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
+		// go to next entry and check again
+		_, f, _, err, ok = nextDecodedFrame()
+		if err != nil {
 			pw.CloseWithError(err)
 			return objects.NilMac, err
 		}
@@ -1343,8 +1709,14 @@ func (sourceCtx *sourceContext) buildDirpacks(builder *Builder, directories []st
 	}
 
 	for idx, directory := range directories {
-		if err := sourceCtx.indexes.dirpackidx.Insert(directory, macs[idx]); err != nil {
-			return err
+		if sourceCtx.source.PreviousSnap != nil {
+			if err := sourceCtx.indexes.dirpackidx.Update(directory, macs[idx]); err != nil {
+				return err
+			}
+		} else {
+			if err := sourceCtx.indexes.dirpackidx.Insert(directory, macs[idx]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
