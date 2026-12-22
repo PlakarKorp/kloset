@@ -228,7 +228,11 @@ func InflateLZ4Stream(r io.ReadCloser) (io.ReadCloser, error) {
 }
 
 func InflateZstdStream(r io.ReadCloser) (io.ReadCloser, error) {
-	zr, err := zstd.NewReader(r)
+	// Cap the maximum window size to 8mb since that's the
+	// maximum DeflateZstdStream uses too.  the library decoder
+	// defaults accepts up to 512MiB and does the allocation
+	// upfront.
+	zr, err := zstd.NewReader(r, zstd.WithDecoderMaxWindow(8<<20))
 	if err != nil {
 		return nil, err
 	}
