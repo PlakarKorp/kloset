@@ -406,7 +406,7 @@ func (snap *Builder) Commit() error {
 		return err
 	}
 
-	cache, err := snap.appContext.GetCache().Repository(snap.repository.Configuration().RepositoryID)
+	cache, err := snap.appContext.GetCache().Repository(snap.repository.CacheID())
 	if err == nil {
 		_ = cache.PutSnapshot(snap.Header.Identifier, serializedHdr)
 	}

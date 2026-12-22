@@ -335,7 +335,7 @@ func TestGetSnapshotCacheMissAndGarbage(t *testing.T) {
 	repo, snap := covDamageSnapshot(t)
 	id := snap.Header.Identifier
 
-	cache, err := repo.AppContext().GetCache().Repository(repo.Configuration().RepositoryID)
+	cache, err := repo.AppContext().GetCache().Repository(repo.CacheID())
 	require.NoError(t, err)
 
 	require.NoError(t, cache.DelSnapshot(id))
@@ -408,7 +408,7 @@ func TestLoadRejectsHeaderOfAnotherSnapshot(t *testing.T) {
 			b := ptesting.GenerateSnapshot(t, repo, files).Header.Identifier
 			require.NotEqual(t, a, b)
 
-			cache, err := repo.AppContext().GetCache().Repository(repo.Configuration().RepositoryID)
+			cache, err := repo.AppContext().GetCache().Repository(repo.CacheID())
 			require.NoError(t, err)
 			hdrA, err := cache.GetSnapshot(a)
 			require.NoError(t, err)
@@ -596,7 +596,7 @@ func TestLogicalSizeSkipsUnloadable(t *testing.T) {
 	require.Equal(t, int64(15), size)
 
 	require.NoError(t, repo.DeletePackfile(packfileOf(t, repo, resources.RT_SNAPSHOT, lost.Header.Identifier)))
-	cache, err := repo.AppContext().GetCache().Repository(repo.Configuration().RepositoryID)
+	cache, err := repo.AppContext().GetCache().Repository(repo.CacheID())
 	require.NoError(t, err)
 	require.NoError(t, cache.DelSnapshot(lost.Header.Identifier))
 

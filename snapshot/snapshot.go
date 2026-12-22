@@ -92,7 +92,7 @@ func GetSnapshot(repo *repository.Repository, Identifier objects.MAC) (*header.H
 	repo.Logger().Trace("snapshot", "repository.GetSnapshot(%x)", Identifier)
 
 	// Try to get snapshot from cache first
-	cache, err := repo.AppContext().GetCache().Repository(repo.Configuration().RepositoryID)
+	cache, err := repo.AppContext().GetCache().Repository(repo.CacheID())
 	if err == nil {
 		if snapshotBytes, err := cache.GetSnapshot(Identifier); err == nil {
 			if snapshotBytes != nil {

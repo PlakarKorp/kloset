@@ -38,6 +38,7 @@ import (
 	"github.com/PlakarKorp/kloset/resources"
 	"github.com/PlakarKorp/kloset/throttle"
 	"github.com/PlakarKorp/kloset/versioning"
+	"github.com/google/uuid"
 )
 
 var (
@@ -224,10 +225,27 @@ func (r *Repository) Emitter(workflow string) *events.Emitter {
 	return r.AppContext().Events().NewRepositoryEmitter(r.Configuration().RepositoryID, workflow)
 }
 
+// Use this function when you need to create local files/directories keyed by
+// your repository. Do not use the repository UUID as it's public and non
+// encrypted and can be abused.
+func (r *Repository) CacheID() uuid.UUID {
+	var hasher hash.Hash
+	if r.secret != nil {
+		hasher = hashing.GetMACHasher(storage.DEFAULT_HASHING_ALGORITHM, r.secret)
+	} else {
+		hasher = hashing.GetHasher(storage.DEFAULT_HASHING_ALGORITHM)
+	}
+	hasher.Write(r.configuration.RepositoryID[:])
+
+	var id uuid.UUID
+	copy(id[:], hasher.Sum(nil))
+	return id
+}
+
 // XXX: Small layer violation, but this helps us steer away from the caching
 // Manager. Trust the process (TM)
 func (r *Repository) stateCacheDir() string {
-	return path.Join(r.AppContext().CacheDir, caching.CACHE_VERSION, "store", r.Configuration().RepositoryID.String())
+	return path.Join(r.AppContext().CacheDir, caching.CACHE_VERSION, "store", r.CacheID().String())
 }
 
 func (r *Repository) getStateFilePath(stateID objects.MAC) string {
