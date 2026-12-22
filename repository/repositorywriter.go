@@ -71,47 +71,47 @@ func (r *Repository) newRepositoryWriter(cache *caching.ScanCache, id objects.MA
 	return &rw
 }
 
-func (r *RepositoryWriter) RotateTransaction(newCache *caching.ScanCache, oldStateID, newStateID objects.MAC) error {
+func (rw *RepositoryWriter) RotateTransaction(newCache *caching.ScanCache, oldStateID, newStateID objects.MAC) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "FlushTransaction(): %s", time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "FlushTransaction(): %s", time.Since(t0))
 	}()
 
-	r.transactionMtx.Lock()
-	oldState := r.deltaState[oldStateID]
-	r.deltaState[newStateID] = r.state.Derive(newCache)
-	r.currentStateID = newStateID
-	r.transactionMtx.Unlock()
+	rw.transactionMtx.Lock()
+	oldState := rw.deltaState[oldStateID]
+	rw.deltaState[newStateID] = rw.state.Derive(newCache)
+	rw.currentStateID = newStateID
+	rw.transactionMtx.Unlock()
 
-	return r.internalCommit(oldState, oldStateID)
+	return rw.internalCommit(oldState, oldStateID)
 }
 
-func (r *RepositoryWriter) RemoveTransaction(stateID objects.MAC) {
-	r.transactionMtx.Lock()
-	delete(r.deltaState, stateID)
-	r.transactionMtx.Unlock()
+func (rw *RepositoryWriter) RemoveTransaction(stateID objects.MAC) {
+	rw.transactionMtx.Lock()
+	delete(rw.deltaState, stateID)
+	rw.transactionMtx.Unlock()
 }
 
-func (r *RepositoryWriter) CommitTransaction(oldStateID objects.MAC) error {
+func (rw *RepositoryWriter) CommitTransaction(oldStateID objects.MAC) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repository", "CommitTransaction(): %s", time.Since(t0))
+		rw.Logger().Trace("repository", "CommitTransaction(): %s", time.Since(t0))
 	}()
 
-	err := r.internalCommit(r.deltaState[oldStateID], oldStateID)
-	r.transactionMtx.Lock()
-	r.deltaState = nil
-	r.currentStateID = objects.NilMac
-	r.transactionMtx.Unlock()
+	err := rw.internalCommit(rw.deltaState[oldStateID], oldStateID)
+	rw.transactionMtx.Lock()
+	rw.deltaState = nil
+	rw.currentStateID = objects.NilMac
+	rw.transactionMtx.Unlock()
 
 	return err
 }
 
-func (r *RepositoryWriter) MergeLocalStateWith(stateID objects.MAC, oldCache *caching.ScanCache) error {
-	return r.state.MergeStateFromCache(stateID, oldCache)
+func (rw *RepositoryWriter) MergeLocalStateWith(stateID objects.MAC, oldCache *caching.ScanCache) error {
+	return rw.state.MergeStateFromCache(stateID, oldCache)
 }
 
-func (r *RepositoryWriter) internalCommit(state *state.State, id objects.MAC) error {
+func (rw *RepositoryWriter) internalCommit(state *state.State, id objects.MAC) error {
 	pr, pw := io.Pipe()
 
 	/* By using a pipe and a goroutine we bound the max size in memory. */
@@ -123,164 +123,164 @@ func (r *RepositoryWriter) internalCommit(state *state.State, id objects.MAC) er
 		}
 	}()
 
-	return r.PutState(id, pr)
+	return rw.PutState(id, pr)
 }
 
-// MUST be called with `r.transactionMtx` at least read locked.
-func (r *RepositoryWriter) currentDeltaState() *state.State {
+// MUST be called with `rw.transactionMtx` at least read locked.
+func (rw *RepositoryWriter) currentDeltaState() *state.State {
 	// XXX: Do we want debug assertions here?
-	return r.deltaState[r.currentStateID]
+	return rw.deltaState[rw.currentStateID]
 }
 
-func (r *RepositoryWriter) BlobExists(Type resources.Type, mac objects.MAC) bool {
+func (rw *RepositoryWriter) BlobExists(Type resources.Type, mac objects.MAC) bool {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "BlobExists(%s, %x): %s", Type, mac, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "BlobExists(%s, %x): %s", Type, mac, time.Since(t0))
 	}()
 
-	ok, _ := r.PackerManager.Exists(Type, mac)
+	ok, _ := rw.PackerManager.Exists(Type, mac)
 	if ok {
 		return true
 	}
 
-	r.transactionMtx.RLock()
-	for _, ds := range r.deltaState {
+	rw.transactionMtx.RLock()
+	for _, ds := range rw.deltaState {
 		if ds.BlobExists(Type, mac) {
-			r.transactionMtx.RUnlock()
+			rw.transactionMtx.RUnlock()
 			return true
 		}
 	}
-	r.transactionMtx.RUnlock()
+	rw.transactionMtx.RUnlock()
 
-	return r.state.BlobExists(Type, mac)
+	return rw.state.BlobExists(Type, mac)
 }
 
-func (r *RepositoryWriter) PutBlobIfNotExistsWithHint(hint int, Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
-	if r.BlobExists(Type, mac) {
+func (rw *RepositoryWriter) PutBlobIfNotExistsWithHint(hint int, Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
+	if rw.BlobExists(Type, mac) {
 		return nil
 	}
-	return r.PutBlobWithHint(hint, Type, mac, data, hot)
+	return rw.PutBlobWithHint(hint, Type, mac, data, hot)
 }
 
-func (r *RepositoryWriter) PutBlobWithHint(hint int, Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
+func (rw *RepositoryWriter) PutBlobWithHint(hint int, Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "PutBlobWithHint(%d, %s, %x): %s", hint, Type, mac, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "PutBlobWithHint(%d, %s, %x): %s", hint, Type, mac, time.Since(t0))
 	}()
 
-	if ok, err := r.PackerManager.InsertIfNotPresent(Type, mac); err != nil {
+	if ok, err := rw.PackerManager.InsertIfNotPresent(Type, mac); err != nil {
 		return err
 	} else if ok {
 		return nil
 	}
 
-	return r.PackerManager.Put(hint, Type, mac, data, hot)
+	return rw.PackerManager.Put(hint, Type, mac, data, hot)
 }
 
-func (r *RepositoryWriter) PutBlobIfNotExists(Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
-	if r.BlobExists(Type, mac) {
+func (rw *RepositoryWriter) PutBlobIfNotExists(Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
+	if rw.BlobExists(Type, mac) {
 		return nil
 	}
-	return r.PutBlob(Type, mac, data, hot)
+	return rw.PutBlob(Type, mac, data, hot)
 }
 
-func (r *RepositoryWriter) PutBlob(Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
+func (rw *RepositoryWriter) PutBlob(Type resources.Type, mac objects.MAC, data []byte, hot bool) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "PutBlob(%s, %x): %s", Type, mac, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "PutBlob(%s, %x): %s", Type, mac, time.Since(t0))
 	}()
 
-	if ok, err := r.PackerManager.InsertIfNotPresent(Type, mac); err != nil {
+	if ok, err := rw.PackerManager.InsertIfNotPresent(Type, mac); err != nil {
 		return err
 	} else if ok {
 		return nil
 	}
 
-	return r.PackerManager.Put(-1, Type, mac, data, hot)
+	return rw.PackerManager.Put(-1, Type, mac, data, hot)
 }
 
 // State manipulation function.
-func (r *RepositoryWriter) DeleteStateResource(Type resources.Type, mac objects.MAC) error {
+func (rw *RepositoryWriter) DeleteStateResource(Type resources.Type, mac objects.MAC) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "DeleteStateResource(%s, %x): %s", Type.String(), mac, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "DeleteStateResource(%s, %x): %s", Type.String(), mac, time.Since(t0))
 	}()
 
-	r.transactionMtx.RLock()
-	defer r.transactionMtx.RUnlock()
-	return r.currentDeltaState().ColourResource(Type, mac)
+	rw.transactionMtx.RLock()
+	defer rw.transactionMtx.RUnlock()
+	return rw.currentDeltaState().ColourResource(Type, mac)
 }
 
-func (r *RepositoryWriter) RemovePackfile(packfileMAC objects.MAC) error {
+func (rw *RepositoryWriter) RemovePackfile(packfileMAC objects.MAC) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "RemovePackfile(%x): %s", packfileMAC, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "RemovePackfile(%x): %s", packfileMAC, time.Since(t0))
 	}()
 
-	r.transactionMtx.RLock()
-	defer r.transactionMtx.RUnlock()
-	return r.currentDeltaState().DelPackfile(packfileMAC)
+	rw.transactionMtx.RLock()
+	defer rw.transactionMtx.RUnlock()
+	return rw.currentDeltaState().DelPackfile(packfileMAC)
 }
 
-func (r *RepositoryWriter) UncolourPackfile(packfileMAC objects.MAC) error {
+func (rw *RepositoryWriter) UncolourPackfile(packfileMAC objects.MAC) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "UncolourPackfile(%x): %s", packfileMAC, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "UncolourPackfile(%x): %s", packfileMAC, time.Since(t0))
 	}()
 
-	r.transactionMtx.RLock()
-	defer r.transactionMtx.RUnlock()
-	return r.currentDeltaState().DelColouredResource(resources.RT_PACKFILE, packfileMAC)
+	rw.transactionMtx.RLock()
+	defer rw.transactionMtx.RUnlock()
+	return rw.currentDeltaState().DelColouredResource(resources.RT_PACKFILE, packfileMAC)
 }
 
-func (r *RepositoryWriter) RemoveBlob(Type resources.Type, mac, packfileMAC objects.MAC) error {
+func (rw *RepositoryWriter) RemoveBlob(Type resources.Type, mac, packfileMAC objects.MAC) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "RemoveBlob(%s, %x, %x): %s", Type, mac, packfileMAC, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "RemoveBlob(%s, %x, %x): %s", Type, mac, packfileMAC, time.Since(t0))
 	}()
 
-	r.transactionMtx.RLock()
-	defer r.transactionMtx.RUnlock()
-	return r.currentDeltaState().DelDelta(Type, mac, packfileMAC)
+	rw.transactionMtx.RLock()
+	defer rw.transactionMtx.RUnlock()
+	return rw.currentDeltaState().DelDelta(Type, mac, packfileMAC)
 }
 
-func (r *RepositoryWriter) PutPackfile(pfile packfile.Packfile) error {
+func (rw *RepositoryWriter) PutPackfile(pfile packfile.Packfile) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repositorywriter", "PutPackfile(%x): %s", r.currentStateID, time.Since(t0))
+		rw.Logger().Trace("repositorywriter", "PutPackfile(%x): %s", rw.currentStateID, time.Since(t0))
 	}()
 
-	serializedPackfile, mac, err := pfile.Serialize(r.encode)
+	serializedPackfile, mac, err := pfile.Serialize(rw.encode)
 	if err != nil {
 		return err
 	}
 
-	rd, err := storage.Serialize(r.GetMACHasher(), resources.RT_PACKFILE, versioning.GetCurrentVersion(resources.RT_PACKFILE), serializedPackfile)
+	rd, err := storage.Serialize(rw.GetMACHasher(), resources.RT_PACKFILE, versioning.GetCurrentVersion(resources.RT_PACKFILE), serializedPackfile)
 	if err != nil {
 		return err
 	}
 
-	var ctx context.Context = r.appContext
+	var ctx context.Context = rw.appContext
 	var flag integration.StorageFlag
 	if pfile.Hot() {
 		flag = storage.StorageHot
 	}
 
-	span := r.ioStats.GetWriteSpan()
+	span := rw.ioStats.GetWriteSpan()
 	putStart := time.Now()
-	nbytes, err := r.store.Put(ctx, storage.StorageResourcePackfile, flag, mac, rd)
+	nbytes, err := rw.store.Put(ctx, storage.StorageResourcePackfile, flag, mac, rd)
 
 	span.Add(nbytes)
 	if err != nil {
 		return err
 	}
 
-	r.ioStats.Write.ObserveLatency(time.Since(putStart))
+	rw.ioStats.Write.ObserveLatency(time.Since(putStart))
 
-	r.transactionMtx.RLock()
-	defer r.transactionMtx.RUnlock()
+	rw.transactionMtx.RLock()
+	defer rw.transactionMtx.RUnlock()
 
-	db := r.currentDeltaState().NewBatch()
+	db := rw.currentDeltaState().NewBatch()
 
 	for _, blob := range pfile.Entries() {
 		delta := &state.DeltaEntry{
@@ -303,34 +303,34 @@ func (r *RepositoryWriter) PutPackfile(pfile packfile.Packfile) error {
 
 	db.Commit()
 
-	return r.currentDeltaState().PutPackfile(r.currentStateID, mac)
+	return rw.currentDeltaState().PutPackfile(rw.currentStateID, mac)
 }
 
-func (r *RepositoryWriter) PutPtarPackfile(packfile *packer.PackWriter) error {
+func (rw *RepositoryWriter) PutPtarPackfile(packfile *packer.PackWriter) error {
 	t0 := time.Now()
 	defer func() {
-		r.Logger().Trace("repository", "PutPtarPackfile(%x): %s", r.currentStateID, time.Since(t0))
+		rw.Logger().Trace("repository", "PutPtarPackfile(%x): %s", rw.currentStateID, time.Since(t0))
 	}()
 
 	mac := objects.RandomMAC()
 
 	// This is impossible with this format, the mac of the packfile has to be random. Shouldn't be a problem.
-	//	mac := r.ComputeMAC(serializedPackfile)
+	//	mac := rw.ComputeMAC(serializedPackfile)
 
-	rd, err := storage.Serialize(r.GetMACHasher(), resources.RT_PACKFILE, versioning.GetCurrentVersion(resources.RT_PACKFILE), packfile.Reader)
+	rd, err := storage.Serialize(rw.GetMACHasher(), resources.RT_PACKFILE, versioning.GetCurrentVersion(resources.RT_PACKFILE), packfile.Reader)
 	if err != nil {
 		return err
 	}
 
-	span := r.ioStats.GetWriteSpan()
-	nbytes, err := r.store.Put(r.appContext, storage.StorageResourcePackfile, 0, mac, rd)
+	span := rw.ioStats.GetWriteSpan()
+	nbytes, err := rw.store.Put(rw.appContext, storage.StorageResourcePackfile, 0, mac, rd)
 	span.Add(nbytes)
 	if err != nil {
 		return err
 	}
 
-	r.transactionMtx.RLock()
-	defer r.transactionMtx.RUnlock()
+	rw.transactionMtx.RLock()
+	defer rw.transactionMtx.RUnlock()
 	for blobData := range packfile.Index.GetIndexesBlob() {
 		blob, err := packer.NewBlobFromBytes(blobData)
 		if err != nil {
@@ -348,10 +348,10 @@ func (r *RepositoryWriter) PutPtarPackfile(packfile *packer.PackWriter) error {
 			},
 		}
 
-		if err := r.currentDeltaState().PutDelta(delta); err != nil {
+		if err := rw.currentDeltaState().PutDelta(delta); err != nil {
 			return err
 		}
 	}
 
-	return r.currentDeltaState().PutPackfile(r.currentStateID, mac)
+	return rw.currentDeltaState().PutPackfile(rw.currentStateID, mac)
 }
