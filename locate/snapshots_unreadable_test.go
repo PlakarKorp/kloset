@@ -25,7 +25,7 @@ func TestLocateUnreadableSnapshot(t *testing.T) {
 	for _, mac := range packfiles {
 		require.NoError(t, repo.DeletePackfile(mac))
 	}
-	cache, err := repo.AppContext().GetCache().Repository(repo.Configuration().RepositoryID)
+	cache, err := repo.AppContext().GetCache().Repository(repo.CacheID())
 	require.NoError(t, err)
 	require.NoError(t, cache.DelSnapshot(id))
 
