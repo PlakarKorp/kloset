@@ -25,8 +25,9 @@ const (
 )
 
 type ScanBatch struct {
-	db   *sqlite.SQLiteCache
-	recs []batchRec
+	db	*sqlite.SQLiteCache
+	recs	[]batchRec
+	pmRecs	[]pathMACRec
 }
 
 type batchRec struct {
@@ -36,6 +37,12 @@ type batchRec struct {
 	mac     objects.MAC
 	payload []byte
 	summary []byte
+}
+
+type pathMACRec struct {
+	kind	PathMACKind
+	path	string
+	mac	objects.MAC
 }
 
 type ScanLog struct {
@@ -237,6 +244,7 @@ func (b *ScanBatch) PutFile(p, ctype string, mac objects.MAC, payload []byte, su
 	return b.put(KindFile, p, ctype, mac, payload, summary)
 }
 
+// Queue an Entry row that will be committed in the same transaction as batch's entries.
 func (b *ScanBatch) put(kind EntryKind, p string, ctype string, mac objects.MAC, payload []byte, summary []byte) error {
 	storedPayload := b.db.Encode(payload)
 	storedSummary := summary
@@ -254,12 +262,23 @@ func (b *ScanBatch) put(kind EntryKind, p string, ctype string, mac objects.MAC,
 	return nil
 }
 
+// Queue a PathMAC row that will be committed in the same transaction as batch's entries.
+func (b *ScanBatch) PutPathMAC(kind PathMACKind, p string, mac objects.MAC) error {
+	b.pmRecs = append(b.pmRecs, pathMACRec{
+		kind:	kind,
+		path:	p,
+		mac: mac,
+	})
+	return nil
+}
+
+// Return how many rows are in the current batch.
 func (b *ScanBatch) Count() uint32 {
-	return uint32(len(b.recs))
+	return uint32(len(b.recs) + len(b.pmRecs))
 }
 
 func (b *ScanBatch) Commit() error {
-	if len(b.recs) == 0 {
+	if b.Count() == 0 {
 		return nil
 	}
 
@@ -268,18 +287,37 @@ func (b *ScanBatch) Commit() error {
 		return err
 	}
 
-	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO entries (kind, path, parent, ctype, mac, payload, summary) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	defer stmt.Close()
-
-	for _, rec := range b.recs {
-		parent := path.Dir(rec.path)
-		if _, err := stmt.Exec(int(rec.kind), rec.path, parent, rec.ctype, rec.mac[:], rec.payload, rec.summary); err != nil {
+	if len(b.recs) > 0 {
+		stmt, err := tx.Prepare(`INSERT OR REPLACE INTO entries (kind, path, parent, ctype, mac, payload, summary) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
 			_ = tx.Rollback()
 			return err
+		}
+		defer stmt.Close()
+
+		for _, rec := range b.recs {
+			parent := path.Dir(rec.path)
+			if _, err := stmt.Exec(int(rec.kind), rec.path, parent, rec.ctype, rec.mac[:], rec.payload, rec.summary); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+	}
+
+	if len(b.pmRecs) > 0 {
+		pmStmt, err := tx.Prepare(`INSERT OR REPLACE INTO pathmacs (kind, path, parent, mac) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		defer pmStmt.Close()
+
+		for _, rec := range b.pmRecs {
+			parent := path.Dir(rec.path)
+			if _, err := pmStmt.Exec(int(rec.kind), rec.path, parent, rec.mac[:]); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 		}
 	}
 
@@ -288,6 +326,7 @@ func (b *ScanBatch) Commit() error {
 	}
 
 	b.recs = nil
+	b.pmRecs = nil
 	return nil
 }
 

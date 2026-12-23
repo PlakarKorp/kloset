@@ -9,6 +9,7 @@ import (
 	"hash"
 	"io"
 	"math"
+	"sync"
 
 	siv "github.com/PlakarKorp/aes-gcm-siv"
 	"github.com/PlakarKorp/kloset/hashing"
@@ -347,6 +348,21 @@ func DecryptSubkey(algorithm string, key []byte, r io.Reader) ([]byte, error) {
 	return nil, fmt.Errorf("not implemented")
 }
 
+// Pool to recycle EncryptStream's buffers and avoid serialization on the heap lock.
+var streamBufPool sync.Pool
+
+func getStreamBuf(size int) *[]byte {
+	if b, ok := streamBufPool.Get().(*[]byte); ok && cap(*b) >= size {
+		return b
+	}
+	b := make([]byte, size)
+	return &b
+}
+
+func putStreamBuf(b *[]byte) {
+	streamBufPool.Put(b)
+}
+
 // EncryptStream encrypts a stream using AES-GCM with a random session-specific subkey
 func EncryptStream(config *Configuration, key []byte, r io.Reader) (io.Reader, error) {
 	if config.DataAlgorithm != "AES256-GCM-SIV" {
@@ -387,8 +403,17 @@ func EncryptStream(config *Configuration, key []byte, r io.Reader) (io.Reader, e
 		}
 
 		// Encrypt and write data chunks, each as nonce || ciphertext || tag
-		chunk := make([]byte, config.ChunkSize)
-		out := make([]byte, AESGCMSIVNonceSize, config.ChunkSize+AESGCMSIV_OVERHEAD)
+		//
+		// Allocations below are done per stream and with the default
+		// `config.ChunkSize' they are 64KiB each.  So use a pool to ensure
+		// they do not serialize workers on the heap lock.
+		chunkBuf := getStreamBuf(config.ChunkSize)
+		defer putStreamBuf(chunkBuf)
+		outBuf := getStreamBuf(config.ChunkSize + AESGCMSIV_OVERHEAD)
+		defer putStreamBuf(outBuf)
+
+		chunk := (*chunkBuf)[:config.ChunkSize]
+		out := (*outBuf)[:AESGCMSIVNonceSize]
 		nonce := out[:AESGCMSIVNonceSize]
 		for {
 			// Use ReadFull to read exactly chunkSize or less at EOF
