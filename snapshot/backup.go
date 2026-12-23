@@ -313,6 +313,7 @@ func (snap *Builder) importSource(imp importer.Importer, sourceCtx *sourceContex
 						snap.emitter.PathError(record.Pathname, record.Err)
 						sourceCtx.recordError(idx, record.Pathname, record.Err)
 					} else if err := snap.processRecord(idx, sourceCtx, record, stats, ck); err != nil {
+						snap.failedRecords.Add(1)
 						sourceCtx.recordError(idx, record.Pathname, err)
 						snap.emitter.PathError(record.Pathname, err)
 					} else {

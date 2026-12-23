@@ -46,6 +46,8 @@ type Builder struct {
 
 	noSkipSelf bool
 
+	failedRecords atomic.Uint64
+
 	throttler *throttle.Throttler
 }
 
