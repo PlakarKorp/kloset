@@ -81,15 +81,11 @@ func TestNewNodeFrom(t *testing.T) {
 	})
 
 	t.Run("CompareTo_cloneNode", func(t *testing.T) {
-		prev := 42
-		next := 34
 		orig := Node[rune, int, int]{
 			Version:  versioning.FromString(NODE_VERSION),
 			Keys:     []rune{'a', 'b'},
 			Pointers: []int{10, 11, 12},
 			Values:   []int{1, 2},
-			Prev:     &prev,
-			Next:     &next,
 		}
 
 		from := newNodeFrom(orig.Keys, orig.Pointers, orig.Values)
@@ -99,11 +95,6 @@ func TestNewNodeFrom(t *testing.T) {
 		require.Equal(t, cl.Keys, from.Keys)
 		require.Equal(t, cl.Pointers, from.Pointers)
 		require.Equal(t, cl.Values, from.Values)
-
-		require.Nil(t, from.Next)
-		require.Equal(t, next, *cl.Next)
-		require.Nil(t, from.Prev)
-		require.Equal(t, prev, *cl.Prev)
 
 		// Deep copy (backing arrays differ from the original)
 		require.NotSame(t, &orig.Keys[0], &from.Keys[0])
@@ -248,7 +239,6 @@ func Test_insertUpwards(t *testing.T) {
 				return 0, putErr
 			}
 			dup := cloneNode(n)
-			dup.Next = n.Next
 			st.store = append(st.store, *dup)
 			return len(st.store) - 1, nil
 		}

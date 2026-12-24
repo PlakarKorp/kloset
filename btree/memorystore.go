@@ -23,8 +23,6 @@ func cloneNode[K any, P comparable, V any](n *Node[K, P, V]) *Node[K, P, V] {
 		Keys:     slices.Clone(n.Keys),
 		Pointers: slices.Clone(n.Pointers),
 		Values:   slices.Clone(n.Values),
-		Prev:     n.Prev,
-		Next:     n.Next,
 	}
 }
 
@@ -42,14 +40,12 @@ func (s *InMemoryStore[K, V]) Update(ptr int, n *Node[K, int, V]) error {
 	}
 
 	dup := cloneNode(n)
-	dup.Next = n.Next
 	s.store[ptr] = *dup
 	return nil
 }
 
 func (s *InMemoryStore[K, V]) Put(n *Node[K, int, V]) (int, error) {
 	dup := cloneNode(n)
-	dup.Next = n.Next
 	s.store = append(s.store, *dup)
 	return len(s.store) - 1, nil
 }

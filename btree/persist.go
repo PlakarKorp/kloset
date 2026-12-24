@@ -41,9 +41,6 @@ func persist[K any, PA, PB comparable, VA, VB any](b *BTree[K, PA, VA], store St
 		Values:   vals,
 		Pointers: ptrs,
 	}
-	if node.isleaf() && *lastptr != nil {
-		newnode.Next = *lastptr
-	}
 	return store.Put(newnode)
 }
 
