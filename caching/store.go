@@ -156,13 +156,6 @@ func (ds *CowSQLiteDBStore[K]) Get(idx int) (*btree.Node[K, int, objects.MAC], e
 		Values:   slices.Clone(node.Values),
 	}
 
-	if node.Next != nil {
-		query := "INSERT INTO dbstore(mac) VALUES (?) ON CONFLICT(mac) DO UPDATE SET mac = excluded.mac RETURNING id"
-		if err := ds.db.QueryRow(query, node.Next[:]).Scan(&newNode.Next); err != nil {
-			return nil, fmt.Errorf("failed to insert next node in store %w", err)
-		}
-	}
-
 	for i := range node.Pointers {
 		if err := ds.db.QueryRow("INSERT INTO dbstore(mac) VALUES (?) RETURNING id", node.Pointers[i][:]).Scan(&newNode.Pointers[i]); err != nil {
 			return nil, fmt.Errorf("failed to insert child pointer %w", err)

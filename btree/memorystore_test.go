@@ -26,7 +26,6 @@ func (s *InMemoryStore_t[K, V]) Put(n *Node[K, int, V]) (int, error) {
 	}
 
 	dup := cloneNode(n)
-	dup.Next = n.Next
 	s.store = append(s.store, *dup)
 	return len(s.store) - 1, nil
 }
@@ -41,7 +40,6 @@ func (s *InMemoryStore_t[K, V]) Update(ptr int, n *Node[K, int, V]) error {
 	}
 
 	dup := cloneNode(n)
-	dup.Next = n.Next
 	s.store[ptr] = *dup
 	return nil
 }
