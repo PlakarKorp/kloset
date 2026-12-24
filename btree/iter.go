@@ -6,49 +6,6 @@ import (
 	"github.com/PlakarKorp/kloset/iterator"
 )
 
-type forwardIter[K any, P comparable, V any] struct {
-	b       *BTree[K, P, V]
-	ptr     P
-	current *Node[K, P, V]
-	err     error
-	idx     int
-}
-
-func (fit *forwardIter[K, P, V]) Next() bool {
-	if fit.err != nil {
-		return false
-	}
-
-	fit.idx++
-	if fit.idx < len(fit.current.Values) {
-		return true
-	}
-
-	if fit.current.Next == nil {
-		return false
-	}
-	nextptr := *fit.current.Next
-
-	next, err := fit.b.cache.Get(nextptr)
-	if err != nil {
-		fit.err = err
-		return false
-	}
-
-	fit.ptr = nextptr
-	fit.current = next
-	fit.idx = 0
-	return true
-}
-
-func (fit *forwardIter[K, P, V]) Current() (K, V) {
-	return fit.current.Keys[fit.idx], fit.current.Values[fit.idx]
-}
-
-func (fit *forwardIter[K, P, V]) Err() error {
-	return fit.err
-}
-
 // ScanAll returns an iterator that visits all the values from the
 // smaller one onwards.
 func (b *BTree[K, P, V]) ScanAll() (iterator.Iterator[K, V], error) {
