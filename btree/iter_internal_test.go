@@ -710,3 +710,208 @@ func TestBackwardIter(t *testing.T) {
 		require.Equal(t, 1, v)
 	})
 }
+
+func newDFSIteratorFWD(
+	t *testing.T,
+	st *InMemoryStore_t[rune, int],
+	cacheSize int,
+	ptr int,
+	e error,
+) (*BTree[rune, int, int], *forwardDFSIter[rune, int, int], *Node[rune, int, int]) {
+	t.Helper()
+
+	n, err := st.Get(ptr)
+	require.NoError(t, err)
+
+	b := &BTree[rune, int, int]{
+		Order:   3,
+		Root:    ptr,
+		cache:   cachefor[rune, int, int](st, cacheSize),
+		compare: cmp.Compare[rune],
+	}
+
+	it := &forwardDFSIter[rune, int, int]{
+		b:     b,
+		stack: []step[rune, int, int]{{b.Root, -1}},
+		err:   e,
+	}
+	return b, it, n
+}
+
+func TestForwardDFSIter(t *testing.T) {
+	/* -------------------------
+	   Err
+	-------------------------- */
+	t.Run("Err_InitiallyToAnError", func(t *testing.T) {
+		oops := errors.New("oops")
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, oops)
+		require.ErrorIs(t, it.Err(), oops)
+	})
+
+	t.Run("Err_InitiallyNil", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, nil)
+		require.NoError(t, it.Err())
+	})
+
+	/* -------------------------
+	   Next
+	-------------------------- */
+	t.Run("Next_ValidAccess", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, nil)
+		require.True(t, it.Next())
+	})
+
+	t.Run("NextFails_BecauseOfPreviousError", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		oops := errors.New("oops")
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, oops)
+
+		require.False(t, it.Next())
+		require.ErrorIs(t, it.Err(), oops)
+	})
+
+	t.Run("Next_AtEnd", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, nil)
+
+		require.True(t, it.Next())
+		require.False(t, it.Next())
+		require.NoError(t, it.Err())
+	})
+
+	t.Run("Next_SetsErrOnCacheMissError", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n2 := Node[rune, int, int]{
+			Keys:   []rune{'c'},
+			Values: []int{3},
+		}
+
+		ptr2, err := st.Put(&n2)
+		require.NoError(t, err)
+
+		n1 := Node[rune, int, int]{
+			Keys:   []rune{'a', 'b'},
+			Values: []int{1, 2},
+		}
+
+		ptr1, err := st.Put(&n1)
+		require.NoError(t, err)
+
+		n3 := Node[rune, int, int]{
+			Pointers: []int{ptr1, ptr2},
+			Keys:     []rune{'c'},
+		}
+		ptr3, err := st.Put(&n3)
+		require.NoError(t, err)
+
+		getErr := errors.New("Store.Get() failed")
+		st.GetFn = func(ptr int) (*Node[rune, int, int], error) {
+			if ptr == ptr2 {
+				return nil, getErr
+			}
+			if ptr >= len(st.store) {
+				return nil, notfound
+			}
+			return &st.store[ptr], nil
+		}
+
+		// enforce a cache miss on ptr2
+		_, it, _ := newDFSIteratorFWD(t, &st, 1, ptr3, nil)
+
+		n, err := st.Get(ptr1)
+		require.NoError(t, err)
+		require.NoError(t, it.b.cache.lru.Put(ptr1, &cacheitem[rune, int, int]{node: n}))
+
+		require.True(t, it.Next())
+		require.True(t, it.Next())
+		require.False(t, it.Next())
+		require.ErrorIs(t, it.Err(), getErr)
+	})
+
+	/* -------------------------
+	   Current
+	-------------------------- */
+	t.Run("CurrentInvalid", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, nil)
+		require.Panics(t, func() { _, _ = it.Current() })
+	})
+
+	t.Run("CurrentValid", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, nil)
+
+		require.True(t, it.Next())
+		k, v := it.Current()
+		require.Equal(t, rune('a'), k)
+		require.Equal(t, 1, v)
+	})
+
+	t.Run("CurrentInvalid_BecauseAtEnd", func(t *testing.T) {
+		st := InMemoryStore_t[rune, int]{}
+		n := Node[rune, int, int]{
+			Keys:   []rune{'a'},
+			Values: []int{1},
+		}
+		ptr, err := st.Put(&n)
+		require.NoError(t, err)
+
+		_, it, _ := newDFSIteratorFWD(t, &st, 2, ptr, nil)
+
+		require.True(t, it.Next())
+		require.False(t, it.Next())
+		require.Panics(t, func() { _, _ = it.Current() })
+	})
+}
