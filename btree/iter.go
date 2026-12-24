@@ -50,25 +50,9 @@ func (fit *forwardIter[K, P, V]) Err() error {
 func (b *BTree[K, P, V]) ScanAll() (iterator.Iterator[K, V], error) {
 	ptr := b.Root
 
-	var n *Node[K, P, V]
-	for {
-		node, err := b.cache.Get(ptr)
-		if err != nil {
-			return nil, err
-		}
-
-		if node.isleaf() {
-			n = node
-			break
-		}
-		ptr = node.Pointers[0]
-	}
-
-	return &forwardIter[K, P, V]{
-		b:       b,
-		ptr:     ptr,
-		current: n,
-		idx:     -1,
+	return &forwardDFSIter[K, P, V]{
+		b:     b,
+		stack: []step[K, P, V]{{ptr: ptr, idx: -1}},
 	}, nil
 }
 
