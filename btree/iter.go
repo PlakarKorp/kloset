@@ -254,3 +254,64 @@ func (b *BTree[K, P, V]) IterDFS() iterator.Iterator[P, *Node[K, P, V]] {
 		stack: []step[K, P, V]{{b.Root, -1}},
 	}
 }
+
+type forwardDFSIter[K any, P comparable, V any] struct {
+	b     *BTree[K, P, V]
+	curr  *Node[K, P, V]
+	stack []step[K, P, V]
+	err   error
+}
+
+func (fdit *forwardDFSIter[K, P, V]) Current() (K, V) {
+	step := fdit.stack[len(fdit.stack)-1]
+	return fdit.curr.Keys[step.idx], fdit.curr.Values[step.idx]
+}
+
+func (fdit *forwardDFSIter[K, P, V]) Err() error {
+	return fdit.err
+}
+
+func (fdit *forwardDFSIter[K, P, V]) Next() bool {
+	for fdit.err == nil && len(fdit.stack) > 0 {
+		current := &fdit.stack[len(fdit.stack)-1]
+
+		if fdit.curr != nil {
+			// exploring leaf, exhaust it
+			if current.idx < len(fdit.curr.Keys)-1 {
+				current.idx++
+				return true
+			}
+			// pop the leaf when exhausted
+			fdit.stack = fdit.stack[:len(fdit.stack)-1]
+			fdit.curr = nil
+			continue
+		}
+
+		var node *Node[K, P, V]
+		node, fdit.err = fdit.b.cache.Get(current.ptr)
+		if fdit.err != nil {
+			return false
+		}
+
+		if node.isleaf() {
+			fdit.curr = node
+			continue
+		}
+
+		// exhausted intermediate node
+		if current.idx+1 >= len(node.Pointers) {
+			// pop the node
+			fdit.stack = fdit.stack[:len(fdit.stack)-1]
+			continue
+		}
+		// move to the next pointer
+		current.idx++
+		// stack next node to explore
+		new := step[K, P, V]{
+			ptr: node.Pointers[current.idx],
+			idx: -1,
+		}
+		fdit.stack = append(fdit.stack, new)
+	}
+	return false
+}
