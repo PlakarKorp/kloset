@@ -1,6 +1,10 @@
 package btree
 
-import "github.com/PlakarKorp/kloset/iterator"
+import (
+	"slices"
+
+	"github.com/PlakarKorp/kloset/iterator"
+)
 
 type forwardIter[K any, P comparable, V any] struct {
 	b       *BTree[K, P, V]
@@ -60,42 +64,27 @@ func (b *BTree[K, P, V]) ScanAll() (iterator.Iterator[K, V], error) {
 // from the given key, or the first key larger than the given one,
 // onwards.
 func (b *BTree[K, P, V]) ScanFrom(key K) (iterator.Iterator[K, V], error) {
-	node, path, err := b.findleaf(key)
-	if err != nil {
-		return nil, err
-	}
-
-	ptr := path[len(path)-1]
-
-	var (
-		idx   int
-		found bool
-	)
-	for idx = range node.Keys {
-		if b.compare(key, node.Keys[idx]) <= 0 {
-			found = true
+	// walk the tree to prebuild the DFS iterator stack
+	var stack []step[K, P, V]
+	var nodePtr P = b.Root
+	for {
+		node, err := b.cache.Get(nodePtr)
+		if err != nil {
+			return nil, err
+		}
+		index, _ := slices.BinarySearchFunc(node.Keys, key, b.compare)
+		if node.isleaf() {
+			stack = append(stack, step[K, P, V]{ptr: nodePtr, idx: index - 1})
 			break
-		}
-	}
-	if !found {
-		if node.Next == nil {
-			idx++ // key not found, make an empty iterator
 		} else {
-			ptr = *node.Next
-			node, err = b.cache.Get(ptr)
-			if err != nil {
-				return nil, err
-			}
-			idx = 0
+			stack = append(stack, step[K, P, V]{ptr: nodePtr, idx: index})
+			nodePtr = node.Pointers[index]
 		}
 	}
 
-	idx-- // forwardIter.Next() will bump this
-	return &forwardIter[K, P, V]{
-		b:       b,
-		ptr:     ptr,
-		current: node,
-		idx:     idx,
+	return &forwardDFSIter[K, P, V]{
+		b:     b,
+		stack: stack,
 	}, nil
 }
 

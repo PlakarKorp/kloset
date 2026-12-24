@@ -179,8 +179,9 @@ func TestScanFrom(t *testing.T) {
 			return n, err
 		}
 
-		_, err = b.ScanFrom('c')
-		require.ErrorIs(t, err, getErr)
+		it, err := b.ScanFrom('c')
+		require.False(t, it.Next())
+		require.ErrorIs(t, it.Err(), getErr)
 	})
 }
 
