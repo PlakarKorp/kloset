@@ -212,7 +212,7 @@ func NewSQLState(path string, ro bool) (_ *SQLState, err error) {
 		return nil, fmt.Errorf("failed to prepare getAllDeltas query %w", err)
 	}
 
-	self.hasPackfileQ, err = db.Prepare("SELECT 1 FROM packfiles WHERE mac = ?;")
+	self.hasPackfileQ, err = db.Prepare("SELECT 1 FROM packfiles WHERE mac = ? AND state IS NOT NULL;")
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare hasPackfile query %w", err)
 	}

@@ -460,3 +460,21 @@ func TestLocalStateDeserializeV100RichStream(t *testing.T) {
 		require.Error(t, ingestV100(ls, &failAfterReader{data: valid, max: cutoff}), "cutoff=%d", cutoff)
 	}
 }
+
+func TestLocalStateListOrphanDeltas(t *testing.T) {
+	ls, cache := newAggregate(t)
+	c := viaTx(t, cache)
+	require.NoError(t, c.PutPackfile(objects.MAC{0x10}, objects.MAC{0x20}, time.Now()))
+	require.NoError(t, c.PutDelta(resources.RT_OBJECT, objects.MAC{0x01}, objects.MAC{0x10}, 0, 1))
+	require.NoError(t, c.PutDelta(resources.RT_CHUNK, objects.MAC{0x02}, objects.MAC{0x11}, 3, 4))
+
+	// The orphan's packfile is not listed by the state...
+	require.Equal(t, []objects.MAC{{0x10}}, drain(t, ls.ListPackfiles()))
+
+	// ...so it is the one orphan delta.
+	require.Equal(t, []DeltaEntry{{
+		Type:     resources.RT_CHUNK,
+		Blob:     objects.MAC{0x02},
+		Location: Location{Packfile: objects.MAC{0x11}, Offset: 3, Length: 4},
+	}}, drain(t, ls.ListOrphanDeltas()))
+}
