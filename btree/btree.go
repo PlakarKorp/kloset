@@ -320,6 +320,34 @@ func (b *BTree[K, P, V]) insertUpwards(key K, ptr P, path []P) error {
 	return nil
 }
 
+func (b *BTree[K, P, V]) delete(key K) error {
+	node, path, err := b.findleaf(key)
+	if err != nil {
+		return err
+	}
+	index, found := b.findsplit(key, node)
+	if !found {
+		return nil
+	}
+	node.Keys = slices.Delete(node.Keys, index, index+1)
+	node.Values = slices.Delete(node.Values, index, index+1)
+
+	leafPtr := path[len(path)-1]
+	if err := b.cache.Update(leafPtr, node); err != nil {
+		return err
+	}
+
+	b.Count--
+	return nil
+}
+
+func (b *BTree[K, P, V]) Delete(key K) error {
+	b.rwlock.Lock()
+	defer b.rwlock.Unlock()
+
+	return b.delete(key)
+}
+
 func (b *BTree[K, P, V]) Stats() (hits, miss, size uint64) {
 	return b.cache.lru.Stats()
 }

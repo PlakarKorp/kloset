@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"testing/iotest"
 
 	"github.com/PlakarKorp/kloset/btree"
+	"github.com/PlakarKorp/kloset/iterator"
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -518,6 +520,200 @@ func TestUpdate(t *testing.T) {
 
 		err = tree.Close()
 		require.ErrorIs(t, err, updateErr)
+	})
+}
+
+func TestDelete(t *testing.T) {
+	alphabet := []rune("abcdefghijklmnopqrstuvwxyz")
+
+	// requireContents checks that every read path agrees that, out of all,
+	// the tree holds exactly want. The value of each key is its rune.
+	// Occupancy is not checked: Delete does not rebalance.
+	requireContents := func(t *testing.T, tree *btree.BTree[rune, int, int], all, want []rune) {
+		t.Helper()
+
+		requireScan := func(it iterator.Iterator[rune, int], err error, want []rune, msg string) {
+			t.Helper()
+			require.NoError(t, err, msg)
+			got := []rune{}
+			for it.Next() {
+				k, v := it.Current()
+				require.Equal(t, int(k), v, msg)
+				got = append(got, k)
+			}
+			require.NoError(t, it.Err(), msg)
+			require.Equal(t, string(want), string(got), msg)
+		}
+
+		for _, k := range all {
+			v, found, err := tree.Find(k)
+			require.NoError(t, err)
+			require.Equal(t, slices.Contains(want, k), found, "Find(%q)", k)
+			if found {
+				require.Equal(t, int(k), v)
+			}
+
+			from, _ := slices.BinarySearch(want, k)
+			it, err := tree.ScanFrom(k)
+			requireScan(it, err, want[from:], "ScanFrom "+string(k))
+		}
+
+		it, err := tree.ScanAll()
+		requireScan(it, err, want, "ScanAll")
+
+		reversed := slices.Clone(want)
+		slices.Reverse(reversed)
+		it, err = tree.ScanAllReverse()
+		requireScan(it, err, reversed, "ScanAllReverse")
+	}
+
+	build := func(t *testing.T, storage *btree.InMemoryStore_t[rune, int], order int, keys []rune) *btree.BTree[rune, int, int] {
+		t.Helper()
+		tree, err := btree.New(storage, cmp.Compare, order)
+		require.NoError(t, err)
+		for _, k := range keys {
+			require.NoError(t, tree.Insert(k, int(k)))
+		}
+		return tree
+	}
+
+	without := func(keys []rune, k rune) []rune {
+		return slices.DeleteFunc(slices.Clone(keys), func(r rune) bool { return r == k })
+	}
+
+	// Covers the first and last keys of leaves, and the keys that also
+	// are separators in internal nodes.
+	t.Run("DeleteAnySingleKey", func(t *testing.T) {
+		for _, order := range []int{3, 4, 5, 50} {
+			for _, k := range alphabet {
+				storage := btree.InMemoryStore_t[rune, int]{}
+				tree := build(t, &storage, order, alphabet)
+
+				require.NoError(t, tree.Delete(k))
+				require.Equal(t, len(alphabet)-1, tree.Count)
+				requireContents(t, tree, alphabet, without(alphabet, k))
+			}
+		}
+	})
+
+	// Goes through empty leaves at the start, the end and in the middle.
+	t.Run("DeleteAllKeys", func(t *testing.T) {
+		descending := slices.Clone(alphabet)
+		slices.Reverse(descending)
+		shuffled := slices.Clone(alphabet)
+		rand.New(rand.NewPCG(1, 2)).Shuffle(len(shuffled), func(i, j int) {
+			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+		})
+
+		for _, tc := range []struct {
+			name string
+			keys []rune
+		}{
+			{"Ascending", alphabet},
+			{"Descending", descending},
+			{"MiddleFirst", slices.Concat(alphabet[8:18], alphabet[:8], alphabet[18:])},
+			{"Shuffled", shuffled},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, order := range []int{3, 4, 5, 50} {
+					storage := btree.InMemoryStore_t[rune, int]{}
+					tree := build(t, &storage, order, alphabet)
+
+					want := alphabet
+					for _, k := range tc.keys {
+						require.NoError(t, tree.Delete(k))
+						want = without(want, k)
+						require.Equal(t, len(want), tree.Count)
+						requireContents(t, tree, alphabet, want)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("ReinsertAfterDelete", func(t *testing.T) {
+		storage := btree.InMemoryStore_t[rune, int]{}
+		tree := build(t, &storage, 3, alphabet)
+
+		for _, k := range alphabet {
+			require.NoError(t, tree.Delete(k))
+		}
+		for i, k := range alphabet {
+			require.NoError(t, tree.Insert(k, int(k)))
+			require.ErrorIs(t, tree.Insert(k, 0), btree.ErrExists)
+			require.Equal(t, i+1, tree.Count)
+			requireContents(t, tree, alphabet, alphabet[:i+1])
+		}
+	})
+
+	// Whether a missing key is an error is not asserted, only that the
+	// tree is left untouched.
+	t.Run("DeleteMissingKey_LeavesTreeUntouched", func(t *testing.T) {
+		storage := btree.InMemoryStore_t[rune, int]{}
+		tree := build(t, &storage, 3, nil)
+		_ = tree.Delete('m')
+		require.Zero(t, tree.Count)
+		requireContents(t, tree, alphabet, nil)
+
+		keys := without(alphabet, 'm')
+		tree = build(t, &storage, 3, keys)
+		for _, k := range []rune{'A', 'm', '~'} {
+			_ = tree.Delete(k)
+			require.Equal(t, len(keys), tree.Count)
+			requireContents(t, tree, alphabet, keys)
+		}
+
+		// Already deleted
+		require.NoError(t, tree.Delete('c'))
+		_ = tree.Delete('c')
+		require.Equal(t, len(keys)-1, tree.Count)
+		requireContents(t, tree, alphabet, without(keys, 'c'))
+	})
+
+	t.Run("DeleteIsWrittenToStore", func(t *testing.T) {
+		storage := btree.InMemoryStore_t[rune, int]{}
+		tree := build(t, &storage, 3, alphabet)
+		require.NoError(t, tree.Close())
+
+		for _, k := range alphabet[5:15] {
+			require.NoError(t, tree.Delete(k))
+		}
+		require.NoError(t, tree.Close())
+
+		fresh, err := btree.FromStorage(tree.Root, &storage, cmp.Compare, 3)
+		require.NoError(t, err)
+		requireContents(t, fresh, alphabet, slices.Concat(alphabet[:5], alphabet[15:]))
+	})
+
+	t.Run("DeleteFails_BecauseStoreGetFails", func(t *testing.T) {
+		storage := btree.InMemoryStore_t[rune, int]{}
+		tree := build(t, &storage, 3, alphabet)
+		// Empty the cache in order to get store.Get() called
+		require.NoError(t, tree.Close())
+
+		getErr := errors.New("Store.Get() failed")
+		storage.GetFn = func(int) (*btree.Node[rune, int, int], error) {
+			return nil, getErr
+		}
+		require.ErrorIs(t, tree.Delete('m'), getErr)
+		require.Equal(t, len(alphabet), tree.Count)
+
+		storage.GetFn = nil
+		requireContents(t, tree, alphabet, alphabet)
+	})
+
+	t.Run("DeleteFails_BecauseStoreUpdateFails", func(t *testing.T) {
+		storage := btree.InMemoryStore_t[rune, int]{}
+		tree := build(t, &storage, 3, alphabet)
+		require.NoError(t, tree.Close())
+
+		updateErr := errors.New("Store.Update() failed")
+		storage.UpdateFn = func(int, *btree.Node[rune, int, int]) error {
+			return updateErr
+		}
+
+		// The cache is write-back: the error may only show up on flush.
+		require.ErrorIs(t, errors.Join(tree.Delete('m'), tree.Close()), updateErr)
 	})
 }
 
