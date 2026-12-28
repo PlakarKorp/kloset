@@ -5,7 +5,9 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +62,33 @@ func TestVerify(t *testing.T) {
 
 		out := stdOutCapture(t, func() { require.NoError(t, tree.Verify()) })
 		require.Contains(t, out, "Verify ended, visited")
+	})
+
+	// Even orders split into a left node of (order-1)/2 keys, and the root
+	// holds a single key right after it was split.
+	t.Run("ValidAfterInserts", func(t *testing.T) {
+		for _, order := range []int{3, 4, 5, 50, 51} {
+			// First root split, then enough keys for several levels.
+			for _, count := range []int{order, 5000} {
+				ascending := make([]rune, count)
+				for i := range ascending {
+					ascending[i] = rune(i)
+				}
+				shuffled := slices.Clone(ascending)
+				rand.New(rand.NewPCG(1, 2)).Shuffle(count, func(i, j int) {
+					shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+				})
+
+				for name, keys := range map[string][]rune{"ascending": ascending, "shuffled": shuffled} {
+					st := btree.InMemoryStore_t[rune, int]{}
+					tree := buildTreeRunes(t, &st, order, keys)
+
+					var err error
+					stdOutCapture(t, func() { err = tree.Verify() })
+					require.NoError(t, err, "order %d, %d %s keys", order, count, name)
+				}
+			}
+		}
 	})
 
 	t.Run("Fails_WhenRootCannotBeLoaded", func(t *testing.T) {
@@ -201,7 +230,7 @@ func TestVerify(t *testing.T) {
 		rootPtr, err := st.Put(&root)
 		require.NoError(t, err)
 
-		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 4)
+		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 5)
 		require.NoError(t, err)
 
 		stdOutCapture(t, func() { err = tree.Verify() })
@@ -238,7 +267,7 @@ func TestVerify(t *testing.T) {
 		rootPtr, err := st.Put(&root)
 		require.NoError(t, err)
 
-		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 4)
+		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 5)
 		require.NoError(t, err)
 
 		stdOutCapture(t, func() { err = tree.Verify() })
@@ -249,27 +278,29 @@ func TestVerify(t *testing.T) {
 	t.Run("InternalKeysOccupancyTooSmall", func(t *testing.T) {
 		st := btree.InMemoryStore_t[rune, int]{}
 
-		leafL := btree.Node[rune, int, int]{
+		leaf := btree.Node[rune, int, int]{
 			Keys:   []rune{'a', 'b'},
-			Values: []int{1},
+			Values: []int{1, 2},
 		}
-		leafR := btree.Node[rune, int, int]{
-			Keys:   []rune{'y', 'z'},
-			Values: []int{3, 4},
-		}
-		ptrL, err := st.Put(&leafL)
+		leafPtr, err := st.Put(&leaf)
 		require.NoError(t, err)
-		ptrR, err := st.Put(&leafR)
+
+		// The root is allowed to hold a single key, its children are not.
+		internalBad := btree.Node[rune, int, int]{
+			Keys:     []rune{'m'},
+			Pointers: []int{leafPtr, leafPtr},
+		}
+		internalPtr, err := st.Put(&internalBad)
 		require.NoError(t, err)
 
 		root := btree.Node[rune, int, int]{
-			Keys:     []rune{'m'},
-			Pointers: []int{ptrL, ptrR},
+			Keys:     []rune{'t'},
+			Pointers: []int{internalPtr, internalPtr},
 		}
 		rootPtr, err := st.Put(&root)
 		require.NoError(t, err)
 
-		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 4)
+		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 5)
 		require.NoError(t, err)
 
 		stdOutCapture(t, func() { err = tree.Verify() })
@@ -326,7 +357,7 @@ func TestVerify(t *testing.T) {
 		rootPtr, err := st.Put(&root)
 		require.NoError(t, err)
 
-		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 4)
+		tree, err := btree.FromStorage[rune, int, int](rootPtr, &st, cmp.Compare, 5)
 		require.NoError(t, err)
 
 		stdOutCapture(t, func() { err = tree.Verify() })
