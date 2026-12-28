@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"sync"
@@ -114,11 +115,19 @@ func (r *RepositoryWriter) MergeLocalStateWith(stateID objects.MAC, oldCache *ca
 func (r *RepositoryWriter) internalCommit(state *state.State, id objects.MAC) error {
 	pr, pw := io.Pipe()
 
-	/* By using a pipe and a goroutine we bound the max size in memory. */
+	// By using a pipe and a goroutine we bound the max size in memory.
 	go func() {
 		defer pw.Close()
 
-		if err := state.SerializeToStream(pw); err != nil {
+		// Use a buffer to reduce latency: SerializeToStream() does multiple
+		// writes and, with a pipe, each of them wait for the reader.
+		bw := bufio.NewWriter(pw)
+
+		if err := state.SerializeToStream(bw); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		if err := bw.Flush(); err != nil {
 			pw.CloseWithError(err)
 		}
 	}()

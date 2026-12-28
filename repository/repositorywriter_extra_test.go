@@ -1,6 +1,8 @@
 package repository_test
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"testing"
 
@@ -8,8 +10,10 @@ import (
 	"github.com/PlakarKorp/kloset/caching/pebble"
 	"github.com/PlakarKorp/kloset/objects"
 	"github.com/PlakarKorp/kloset/repository"
+	"github.com/PlakarKorp/kloset/repository/state"
 	"github.com/PlakarKorp/kloset/resources"
 	ptesting "github.com/PlakarKorp/kloset/testing"
+	"github.com/PlakarKorp/kloset/versioning"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,4 +78,33 @@ func TestStoreClose(t *testing.T) {
 	repo := ptesting.GenerateRepository(t, nil, nil, nil)
 	store := repository.NewRepositoryStore[string, int](repo, resources.RT_CHUNK)
 	require.NoError(t, store.Close())
+}
+
+// The committed state must hold every delta, including the last ones written.
+func TestCommitTransactionStoresWholeState(t *testing.T) {
+	repo, writer, scanCache, id := makeWriter(t)
+	defer scanCache.Close()
+
+	macs := make([]objects.MAC, 2000)
+	for i := range macs {
+		macs[i] = objects.RandomMAC()
+		de := state.DeltaEntry{
+			Type:     resources.RT_CHUNK,
+			Version:  versioning.GetCurrentVersion(resources.RT_CHUNK),
+			Blob:     macs[i],
+			Location: state.Location{Packfile: objects.RandomMAC(), Length: 1},
+		}
+		require.NoError(t, scanCache.PutDelta(de.Type, de.Blob, de.Location.Packfile, de.ToBytes()))
+	}
+	require.NoError(t, writer.CommitTransaction(id))
+
+	rd, _, err := repo.GetState(id)
+	require.NoError(t, err)
+	defer rd.Close()
+	stored, err := io.ReadAll(rd)
+	require.NoError(t, err)
+
+	for _, mac := range macs {
+		require.True(t, bytes.Contains(stored, mac[:]), "delta missing from the stored state")
+	}
 }
