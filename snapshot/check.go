@@ -30,8 +30,22 @@ type checkContext struct {
 	skippedDirs     atomic.Uint64
 	skippedSymlinks atomic.Uint64
 	skippedXattrs   atomic.Uint64
+	skippedSize     atomic.Uint64
 
-	skippedSize atomic.Uint64
+	fileCount    uint64
+	dirCount     uint64
+	symlinkCount uint64
+	totalSize    uint64
+}
+
+func (ctx *checkContext) merge(with *checkContext) {
+	ctx.size.Add(with.size.Load())
+	ctx.errors.Add(with.errors.Load())
+	ctx.skippedFiles.Add(with.skippedFiles.Load())
+	ctx.skippedDirs.Add(with.skippedDirs.Load())
+	ctx.skippedSymlinks.Add(with.skippedSymlinks.Load())
+	ctx.skippedXattrs.Add(with.skippedXattrs.Load())
+	ctx.skippedSize.Add(with.skippedSize.Load())
 }
 
 var (
@@ -220,20 +234,9 @@ func checkEntry(snap *Snapshot, opts *CheckOptions, entrypath string, e *vfs.Ent
 	return nil
 }
 
-func (snap *Snapshot) Check(pathname string, opts *CheckOptions) error {
-	emitter := snap.Emitter("check")
-	defer emitter.Close()
-
-	t0 := time.Now()
-
-	target := snap.repository.Origin()
-	rBytesSaved, wBytesSaved := snap.repository.RBytes(), snap.repository.WBytes()
-
-	checkCtx := &checkContext{
-		emitter: emitter,
-	}
-
-	vfsStatus, err := snap.checkCache.GetVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck)
+func (sv *SourceView) check(pathname string, opts *CheckOptions, sCheckCtx *checkContext, svCheckCtx *checkContext) error {
+	emitter := sCheckCtx.emitter
+	vfsStatus, err := sv.snapshot.checkCache.GetVFSStatus(sv.Header().VFS.Root, pathname, opts.FastCheck)
 	if err != nil {
 		return err
 	}
@@ -245,43 +248,42 @@ func (snap *Snapshot) Check(pathname string, opts *CheckOptions) error {
 		if len(vfsStatus) != 0 {
 			return fmt.Errorf("%s", string(vfsStatus))
 		}
-		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytesSaved, wBytesSaved)
+		summary := sv.Summary()
+		svCheckCtx.skippedFiles.Store(summary.Directory.Files + summary.Below.Files)
+		svCheckCtx.skippedDirs.Store(summary.Directory.Directories + summary.Below.Directories - uint64(len(strings.Split(pathname, "/"))-2))
+		svCheckCtx.skippedSymlinks.Store(summary.Directory.Symlinks + summary.Below.Symlinks)
+		svCheckCtx.skippedSize.Store(summary.Directory.Size + summary.Below.Size)
 		return nil
 	}
 
-	var fileCount, dirCount, symlinkCount, totalSize uint64
-	for _, sv := range snap.sourceViews {
-		summary := sv.Summary()
-		fileCount += summary.Directory.Files + summary.Below.Files
-		dirCount += summary.Directory.Directories + summary.Below.Directories - uint64(len(strings.Split(pathname, "/"))-2)
-		symlinkCount += summary.Directory.Symlinks + summary.Below.Symlinks
-		totalSize += summary.Directory.Size + summary.Below.Size
-	}
-
-	emitter.FilesystemSummary(fileCount, dirCount, symlinkCount, 0, totalSize)
-
-	fs, err := snap.Filesystem()
+	fs, err := sv.Filesystem()
 	if err != nil {
 		return err
 	}
 
 	wg := new(errgroup.Group)
-	wg.SetLimit(int(snap.AppContext().MaxConcurrency))
+	wg.SetLimit(int(sv.snapshot.AppContext().MaxConcurrency))
 
-	var failed bool
+	var (
+		failed          bool
+		skippedFiles    = sCheckCtx.skippedFiles.Load()
+		skippedDirs     = sCheckCtx.skippedDirs.Load()
+		skippedSymlinks = sCheckCtx.skippedSymlinks.Load()
+		skippedSize     = sCheckCtx.skippedSize.Load()
+	)
 	err = fs.WalkDir(pathname, func(entrypath string, e *vfs.Entry, err error) error {
 		if err != nil {
 			emitter.PathError(entrypath, err)
-			checkCtx.errors.Add(1)
+			svCheckCtx.errors.Add(1)
 			return err
 		}
 
-		if err := snap.AppContext().Err(); err != nil {
+		if err := sv.snapshot.AppContext().Err(); err != nil {
 			return err
 		}
 
 		emitter.Path(entrypath)
-		if err := checkEntry(snap, opts, entrypath, e, wg, checkCtx); err != nil {
+		if err := checkEntry(sv.snapshot, opts, entrypath, e, wg, svCheckCtx); err != nil {
 			emitter.PathError(entrypath, err)
 
 			// don't stop at the first error; we need to
@@ -292,75 +294,127 @@ func (snap *Snapshot) Check(pathname string, opts *CheckOptions) error {
 			emitter.PathOk(entrypath)
 		}
 
-		adjFiles := fileCount
-		adjDirs := dirCount
-		adjSyms := symlinkCount
-		adjXattrs := uint64(0)
-		adjSize := totalSize
+		fileCount := clamp(sCheckCtx.fileCount, svCheckCtx.skippedFiles.Load()+skippedFiles)
+		dirCount := clamp(sCheckCtx.dirCount, svCheckCtx.skippedDirs.Load()+skippedDirs)
+		symlinkCount := clamp(sCheckCtx.symlinkCount, svCheckCtx.skippedSymlinks.Load()+skippedSymlinks)
+		totalSize := clamp(sCheckCtx.totalSize, svCheckCtx.skippedSize.Load()+skippedSize)
+		skippedXattrs := sCheckCtx.skippedXattrs.Load() + svCheckCtx.skippedXattrs.Load()
 
-		sf := checkCtx.skippedFiles.Load()
-		sd := checkCtx.skippedDirs.Load()
-		ss := checkCtx.skippedSymlinks.Load()
-		sx := checkCtx.skippedXattrs.Load()
-		sbytes := checkCtx.skippedSize.Load()
-
-		// clamp to avoid underflow
-		if sf <= adjFiles {
-			adjFiles -= sf
-		} else {
-			adjFiles = 0
-		}
-		if sd <= adjDirs {
-			adjDirs -= sd
-		} else {
-			adjDirs = 0
-		}
-		if ss <= adjSyms {
-			adjSyms -= ss
-		} else {
-			adjSyms = 0
-		}
-		if sx <= adjXattrs {
-			adjXattrs -= sx
-		} else {
-			adjXattrs = 0
-		}
-		if sbytes <= adjSize {
-			adjSize -= sbytes
-		} else {
-			adjSize = 0
-		}
-
-		// Re-emit summary with adjusted totals
-		emitter.FilesystemSummary(adjFiles, adjDirs, adjSyms, adjXattrs, adjSize)
-
+		emitter.FilesystemSummary(fileCount, dirCount, symlinkCount, skippedXattrs, totalSize)
 		return nil
 	})
 
-	rBytes := snap.repository.RBytes() - rBytesSaved
-	wBytes := snap.repository.WBytes() - wBytesSaved
-
 	if err != nil {
-		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck, []byte(err.Error()))
+		sv.snapshot.checkCache.PutVFSStatus(sv.Header().VFS.Root, pathname, opts.FastCheck, []byte(err.Error()))
 		wg.Wait()
-
-		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
 		return err
 	}
 	if err := wg.Wait(); err != nil {
-		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck, []byte(err.Error()))
-		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
+		sv.snapshot.checkCache.PutVFSStatus(sv.Header().VFS.Root, pathname, opts.FastCheck, []byte(err.Error()))
 		return err
 	}
 	if failed {
-		snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck,
+		sv.snapshot.checkCache.PutVFSStatus(sv.Header().VFS.Root, pathname, opts.FastCheck,
 			[]byte(ErrRootCorrupted.Error()))
-		emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
 		return ErrRootCorrupted
 	}
 
-	snap.checkCache.PutVFSStatus(snap.Header.GetSource(0).VFS.Root, pathname, opts.FastCheck, []byte(""))
-	emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytes, wBytes)
+	sv.snapshot.checkCache.PutVFSStatus(sv.Header().VFS.Root, pathname, opts.FastCheck, []byte(""))
+	return nil
+}
+
+// Deprecated: use CheckSourceViews
+func (snap *Snapshot) Check(pathname string, opts *CheckOptions) error {
+	return CheckSourceViews(snap.sourceViews, pathname, opts)
+}
+
+func CheckSourceViews(svs []*SourceView, pathname string, opts *CheckOptions) error {
+	if len(svs) > 1 && pathname != "" {
+		return fmt.Errorf("passing a path (%s) only works on a single source", pathname)
+	}
+	if len(svs) == 0 {
+		return nil
+	}
+
+	snap := svs[0].snapshot
+	for _, sv := range svs {
+		if sv.snapshot != snap {
+			return fmt.Errorf("sourceviews from different snapshots is not allowed")
+		}
+	}
+
+	emitter := snap.Emitter("check")
+	defer emitter.Close()
+
+	t0 := time.Now()
+	target := snap.repository.Origin()
+	rBytesSaved, wBytesSaved := snap.repository.RBytes(), snap.repository.WBytes()
+
+	var fileCount, dirCount, symlinkCount, totalSize, skippedXattrs uint64
+	svCheckCtxs := make([]*checkContext, len(svs))
+	for i, sv := range svs {
+		summary := sv.Summary()
+		svFileCount := summary.Directory.Files + summary.Below.Files
+		svDirCount := summary.Directory.Directories + summary.Below.Directories - uint64(len(strings.Split(pathname, "/"))-2)
+		svSymlinkCount := summary.Directory.Symlinks + summary.Below.Symlinks
+		svSize := summary.Directory.Size + summary.Below.Size
+
+		svCheckCtxs[i] = &checkContext{
+			emitter:      emitter,
+			fileCount:    svFileCount,
+			dirCount:     svDirCount,
+			symlinkCount: svSymlinkCount,
+			totalSize:    svSize,
+		}
+
+		fileCount += svFileCount
+		dirCount += svDirCount
+		symlinkCount += svSymlinkCount
+		totalSize += svSize
+	}
+
+	checkCtx := &checkContext{
+		emitter:      emitter,
+		fileCount:    fileCount,
+		dirCount:     dirCount,
+		symlinkCount: symlinkCount,
+		totalSize:    totalSize,
+	}
+
+	emitter.FilesystemSummary(fileCount, dirCount, symlinkCount, 0, totalSize)
+	for i, svCheckCtx := range svCheckCtxs {
+		sv := svs[i]
+		err := sv.check(pathname, opts, checkCtx, svCheckCtx)
+
+		fileCount = clamp(fileCount, svCheckCtx.skippedFiles.Load())
+		dirCount = clamp(dirCount, svCheckCtx.skippedDirs.Load())
+		symlinkCount = clamp(symlinkCount, svCheckCtx.skippedSymlinks.Load())
+		skippedXattrs += svCheckCtx.skippedXattrs.Load()
+		totalSize = clamp(totalSize, svCheckCtx.skippedSize.Load())
+
+		checkCtx.merge(svCheckCtx)
+
+		if err != nil {
+			rBytesSaved = snap.repository.RBytes() - rBytesSaved
+			wBytesSaved = snap.repository.WBytes() - wBytesSaved
+			emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytesSaved, wBytesSaved)
+			return err
+		}
+
+		emitter.FilesystemSummary(fileCount, dirCount, symlinkCount, skippedXattrs, totalSize)
+	}
+
+	rBytesSaved = snap.repository.RBytes() - rBytesSaved
+	wBytesSaved = snap.repository.WBytes() - wBytesSaved
+	emitter.Result(target, checkCtx.size.Load(), checkCtx.errors.Load(), time.Since(t0), rBytesSaved, wBytesSaved)
 
 	return nil
+}
+
+func clamp(prev uint64, minus uint64) uint64 {
+	if minus <= prev {
+		return prev - minus
+	} else {
+		return 0
+	}
 }
