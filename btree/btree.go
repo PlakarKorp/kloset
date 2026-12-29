@@ -338,6 +338,204 @@ func (b *BTree[K, P, V]) delete(key K) error {
 	}
 
 	b.Count--
+	if err := b.balance(path); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (b *BTree[K, P, V]) balance(path []P) error {
+	minKeys := b.minKeys()
+	for i := len(path) - 1; i > 0; i-- {
+
+		nodePtr := path[i]
+		node, err := b.cache.Get(nodePtr)
+		if err != nil {
+			return err
+		}
+		if len(node.Keys) >= minKeys {
+			continue
+		}
+		parentPtr := path[i-1]
+		parent, err := b.cache.Get(parentPtr)
+		if err != nil {
+			return err
+		}
+		borrowed, err := b.tryBorrowLeft(node, parent, nodePtr, parentPtr)
+		if err != nil {
+			return err
+		}
+		if borrowed {
+			continue
+		}
+		borrowed, err = b.tryBorrowRight(node, parent, nodePtr, parentPtr)
+		if err != nil {
+			return err
+		}
+		if borrowed {
+			continue
+		}
+		_, err = b.tryMerge(node, parent, nodePtr, parentPtr)
+		if err != nil {
+			return err
+		}
+	}
+	// root might have no key and a single child, shorten the tree
+	root, err := b.cache.Get(b.Root)
+	if err != nil {
+		return err
+	}
+	if !root.isleaf() && len(root.Keys) == 0 {
+		b.Root = root.Pointers[0]
+	}
+	return nil
+}
+
+func (b *BTree[K, P, V]) minKeys() int {
+	return (b.Order - 1) / 2
+}
+
+func (b *BTree[K, P, V]) tryBorrowLeft(borrower, parent *Node[K, P, V], borrowerPtr, parentPtr P) (bool, error) {
+	indexInParent := slices.Index(parent.Pointers, borrowerPtr)
+	// Key index that sits between sibling nodes
+	separatorIndex := indexInParent - 1
+	if indexInParent == 0 {
+		return false, nil
+	}
+	leftSibling := parent.Pointers[indexInParent-1]
+	leftNode, err := b.cache.Get(leftSibling)
+	if err != nil {
+		return false, err
+	}
+	if len(leftNode.Keys) <= b.minKeys() {
+		return false, nil
+	}
+	lastKeyIndex := len(leftNode.Keys) - 1
+	if borrower.isleaf() {
+		borrower.Keys = slices.Insert(borrower.Keys, 0, leftNode.Keys[lastKeyIndex])
+		borrower.Values = slices.Insert(borrower.Values, 0, leftNode.Values[lastKeyIndex])
+		leftNode.Keys = leftNode.Keys[:lastKeyIndex]
+		leftNode.Values = leftNode.Values[:lastKeyIndex]
+		parent.Keys[separatorIndex] = borrower.Keys[0]
+	} else {
+		borrower.Keys = slices.Insert(borrower.Keys, 0, parent.Keys[separatorIndex])
+		borrower.Pointers = slices.Insert(borrower.Pointers, 0, leftNode.Pointers[len(leftNode.Pointers)-1])
+		parent.Keys[separatorIndex] = leftNode.Keys[lastKeyIndex]
+		leftNode.Pointers = leftNode.Pointers[:len(leftNode.Pointers)-1]
+		leftNode.Keys = leftNode.Keys[:lastKeyIndex]
+	}
+	// Update store
+	if err := b.updateNodes([]updatePair[K, P, V]{
+		{leftSibling, leftNode},
+		{borrowerPtr, borrower},
+		{parentPtr, parent},
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (b *BTree[K, P, V]) tryBorrowRight(borrower, parent *Node[K, P, V], borrowerPtr, parentPtr P) (bool, error) {
+	indexInParent := slices.Index(parent.Pointers, borrowerPtr)
+	// Key index that sits between sibling nodes
+	separatorIndex := indexInParent
+	// no right sibling
+	if indexInParent+1 >= len(parent.Pointers) {
+		return false, nil
+	}
+	rightSibling := parent.Pointers[indexInParent+1]
+	rightNode, err := b.cache.Get(rightSibling)
+	if err != nil {
+		return false, err
+	}
+	if len(rightNode.Keys) <= b.minKeys() {
+		return false, nil
+	}
+	if borrower.isleaf() {
+		// Take first key / value from right sibling and append it
+		borrower.Keys = append(borrower.Keys, rightNode.Keys[0])
+		borrower.Values = append(borrower.Values, rightNode.Values[0])
+		rightNode.Keys = rightNode.Keys[1:]
+		rightNode.Values = rightNode.Values[1:]
+		// Update parent key
+		parent.Keys[separatorIndex] = rightNode.Keys[0]
+	} else {
+		borrower.Keys = append(borrower.Keys, parent.Keys[separatorIndex])
+		borrower.Pointers = append(borrower.Pointers, rightNode.Pointers[0])
+		parent.Keys[separatorIndex] = rightNode.Keys[0]
+		rightNode.Keys = slices.Delete(rightNode.Keys, 0, 1)
+		rightNode.Pointers = slices.Delete(rightNode.Pointers, 0, 1)
+	}
+	// Update store
+	if err := b.updateNodes([]updatePair[K, P, V]{
+		{rightSibling, rightNode},
+		{borrowerPtr, borrower},
+		{parentPtr, parent},
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (b *BTree[K, P, V]) tryMerge(merging, parent *Node[K, P, V], mergingPtr, parentPtr P) (bool, error) {
+	// try to merge right sibling into `merging`
+	indexInParent := slices.Index(parent.Pointers, mergingPtr)
+	separatorIndex := indexInParent
+	if indexInParent+1 >= len(parent.Pointers) {
+		// no right sibling, get left sibling and merge `merging` into left sibling
+		if indexInParent-1 >= 0 {
+			leftSibling := parent.Pointers[indexInParent-1]
+			leftNode, err := b.cache.Get(leftSibling)
+			if err != nil {
+				return false, err
+			}
+			return b.tryMerge(leftNode, parent, leftSibling, parentPtr)
+		} else {
+			// no sibling at all, we cannot merge
+			return false, nil
+		}
+	}
+	rightSibling := parent.Pointers[indexInParent+1]
+	rightNode, err := b.cache.Get(rightSibling)
+	if err != nil {
+		return false, err
+	}
+	if merging.isleaf() {
+		// merging two leaves, remove separator
+		merging.Keys = append(merging.Keys, rightNode.Keys...)
+		merging.Values = append(merging.Values, rightNode.Values...)
+	} else {
+		// merging two nodes, separator comes down
+		merging.Keys = append(merging.Keys, parent.Keys[separatorIndex])
+		merging.Keys = append(merging.Keys, rightNode.Keys...)
+		merging.Pointers = append(merging.Pointers, rightNode.Pointers...)
+	}
+	parent.Keys = slices.Delete(parent.Keys, separatorIndex, separatorIndex+1)
+	parent.Pointers = slices.Delete(parent.Pointers, indexInParent+1, indexInParent+2)
+
+	// Update store
+	if err := b.updateNodes([]updatePair[K, P, V]{
+		{mergingPtr, merging},
+		{parentPtr, parent},
+	}); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+type updatePair[K any, P comparable, V any] struct {
+	ptr  P
+	node *Node[K, P, V]
+}
+
+func (b *BTree[K, P, V]) updateNodes(pairs []updatePair[K, P, V]) error {
+	for _, pair := range pairs {
+		if err := b.cache.Update(pair.ptr, pair.node); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

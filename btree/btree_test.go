@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -528,7 +530,6 @@ func TestDelete(t *testing.T) {
 
 	// requireContents checks that every read path agrees that, out of all,
 	// the tree holds exactly want. The value of each key is its rune.
-	// Occupancy is not checked: Delete does not rebalance.
 	requireContents := func(t *testing.T, tree *btree.BTree[rune, int, int], all, want []rune) {
 		t.Helper()
 
@@ -596,7 +597,7 @@ func TestDelete(t *testing.T) {
 		}
 	})
 
-	// Goes through empty leaves at the start, the end and in the middle.
+	// Empties leaves from the start, the end and the middle.
 	t.Run("DeleteAllKeys", func(t *testing.T) {
 		descending := slices.Clone(alphabet)
 		slices.Reverse(descending)
@@ -715,6 +716,143 @@ func TestDelete(t *testing.T) {
 		// The cache is write-back: the error may only show up on flush.
 		require.ErrorIs(t, errors.Join(tree.Delete('m'), tree.Close()), updateErr)
 	})
+}
+
+// copyingStore returns a new copy of the node on every Get, as the SQLite store
+// does. The in-memory one returns its own nodes, which hides a missing Update or
+// a read that bypasses the cache.
+type copyingStore struct {
+	btree.InMemoryStore[rune, int]
+}
+
+func (s *copyingStore) Get(ptr int) (*btree.Node[rune, int, int], error) {
+	n, err := s.InMemoryStore.Get(ptr)
+	if err != nil {
+		return nil, err
+	}
+	return &btree.Node[rune, int, int]{
+		Version:  n.Version,
+		Keys:     slices.Clone(n.Keys),
+		Pointers: slices.Clone(n.Pointers),
+		Values:   slices.Clone(n.Values),
+	}, nil
+}
+
+func TestDeleteRebalances(t *testing.T) {
+	// Verify prints on every call.
+	stdout := os.Stdout
+	devnull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	os.Stdout = devnull
+	t.Cleanup(func() {
+		os.Stdout = stdout
+		devnull.Close()
+	})
+
+	// requireTree checks the invariants of the tree, and that it holds
+	// exactly the keys of want, which is sorted.
+	requireTree := func(t *testing.T, tree *btree.BTree[rune, int, int], want []rune) {
+		t.Helper()
+		require.NoError(t, tree.Verify())
+		require.Equal(t, len(want), tree.Count)
+
+		it, err := tree.ScanAll()
+		require.NoError(t, err)
+		got := make([]rune, 0, len(want))
+		for it.Next() {
+			k, v := it.Current()
+			if int(k) != v {
+				t.Fatalf("key %d has value %d", k, v)
+			}
+			got = append(got, k)
+		}
+		require.NoError(t, it.Err())
+		if !slices.Equal(want, got) {
+			t.Fatalf("want keys %v, got %v", want, got)
+		}
+	}
+
+	remove := func(keys []rune, k rune) []rune {
+		i, found := slices.BinarySearch(keys, k)
+		if !found {
+			return keys
+		}
+		return slices.Delete(keys, i, i+1)
+	}
+
+	for _, tc := range []struct{ order, count int }{
+		{3, 300}, {4, 300}, {5, 300}, {8, 300}, {50, 3000}, {51, 3000},
+	} {
+		for _, name := range []string{"Ascending", "Descending", "Shuffled"} {
+			t.Run(fmt.Sprintf("DeleteAll/%s/Order%d", name, tc.order), func(t *testing.T) {
+				rng := rand.New(rand.NewPCG(1, 2))
+				tree, err := btree.New(&copyingStore{}, cmp.Compare[rune], tc.order)
+				require.NoError(t, err)
+
+				var keys []rune
+				for _, k := range rng.Perm(tc.count) {
+					require.NoError(t, tree.Insert(rune(k), k))
+					keys = append(keys, rune(k))
+				}
+				want := slices.Sorted(slices.Values(keys))
+
+				switch name {
+				case "Ascending":
+					slices.Sort(keys)
+				case "Descending":
+					slices.Sort(keys)
+					slices.Reverse(keys)
+				case "Shuffled":
+					rng.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+				}
+
+				for i, k := range keys {
+					require.NoError(t, tree.Delete(k))
+					want = remove(want, k)
+					// Checking a large tree on every step is slow.
+					if tc.count <= 300 || i%25 == 0 || len(want) < 100 {
+						requireTree(t, tree, want)
+					}
+				}
+
+				// The tree shrank back to an empty leaf.
+				nodes := 0
+				for it := tree.IterDFS(); it.Next(); {
+					nodes++
+				}
+				require.Equal(t, 1, nodes)
+			})
+		}
+
+		// Inserting in leaves that lent or merged catches the ones that
+		// share memory.
+		t.Run(fmt.Sprintf("InsertsAndDeletes/Order%d", tc.order), func(t *testing.T) {
+			for seed := range uint64(3) {
+				rng := rand.New(rand.NewPCG(seed, 2))
+				tree, err := btree.New(&copyingStore{}, cmp.Compare[rune], tc.order)
+				require.NoError(t, err)
+
+				var want []rune
+				for step := range 1500 {
+					k := rune(rng.IntN(300))
+					i, found := slices.BinarySearch(want, k)
+					if step >= 300 && rng.IntN(2) == 0 {
+						require.NoError(t, tree.Delete(k))
+						want = remove(want, k)
+					} else if found {
+						require.ErrorIs(t, tree.Insert(k, int(k)), btree.ErrExists)
+					} else {
+						require.NoError(t, tree.Insert(k, int(k)))
+						want = slices.Insert(want, i, k)
+					}
+					if step%10 == 0 {
+						requireTree(t, tree, want)
+					}
+				}
+				requireTree(t, tree, want)
+			}
+		})
+	}
 }
 
 func TestCount(t *testing.T) {
