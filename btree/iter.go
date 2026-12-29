@@ -110,6 +110,13 @@ func (bit *backwardIter[K, P, V]) Next() bool {
 
 		bit.steps[len(bit.steps)-1].idx--
 		bit.err = bit.dive(node.Pointers[bit.steps[len(bit.steps)-1].idx])
+		if bit.err != nil {
+			return false
+		}
+		if len(bit.cur.Keys) == 0 {
+			// empty leaf
+			continue
+		}
 		bit.steps[len(bit.steps)-1].idx--
 		return bit.err == nil
 	}
