@@ -1235,6 +1235,7 @@ func (sourceCtx *sourceContext) buildDirpack(builder *Builder, chunker *chunkers
 
 	for e, err := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
 		if err != nil {
+			pw.CloseWithError(err)
 			return objects.NilMac, err
 		}
 
