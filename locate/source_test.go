@@ -2,6 +2,7 @@ package locate_test
 
 import (
 	"encoding/hex"
+	"fmt"
 	"testing"
 
 	"github.com/PlakarKorp/kloset/connectors"
@@ -160,6 +161,48 @@ func TestOpenSourceByPathMultiSource(t *testing.T) {
 
 	t.Run("invalid source fails", func(t *testing.T) {
 		_, err := locate.OpenSourceByPath(repo, id+"@x")
+		require.Error(t, err)
+	})
+}
+
+func TestLocateSourceIndexes(t *testing.T) {
+	repo := ptesting.GenerateRepository(t, nil, nil, nil)
+
+	roots := make([]string, 12)
+	for i := range roots {
+		roots[i] = fmt.Sprintf("/src%d", i)
+	}
+	multi := generateMultiSourceSnapshot(t, repo, roots...)
+	single := generateMultiSourceSnapshot(t, repo, "/only")
+
+	tests := []struct {
+		name     string
+		snapshot string
+		prefix   string
+		want     []string
+	}{
+		{name: "empty prefix lists every source", snapshot: multi, prefix: "", want: []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}},
+		{name: "prefix matches as text", snapshot: multi, prefix: "1", want: []string{"1", "10", "11"}},
+		{name: "full index", snapshot: multi, prefix: "11", want: []string{"11"}},
+		{name: "no source matches", snapshot: multi, prefix: "12", want: nil},
+		{name: "non-numeric prefix", snapshot: multi, prefix: "x", want: nil},
+		{name: "snapshot by short prefix", snapshot: multi[:8], prefix: "", want: []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}},
+		{name: "single source", snapshot: single, prefix: "", want: []string{"0"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := locate.LocateSourceIndexes(tt.prefix, repo, tt.snapshot)
+			require.NoError(t, err)
+			if len(tt.want) == 0 {
+				require.Empty(t, got)
+				return
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("unknown snapshot", func(t *testing.T) {
+		_, err := locate.LocateSourceIndexes("", repo, "zz")
 		require.Error(t, err)
 	})
 }
