@@ -212,6 +212,11 @@ func (src *Snapshot) Synchronize(dst *Builder) error {
 		return fmt.Errorf("synchronization failed: source errors %d, destination errors %d", srcErrors, dstErrors)
 	}
 
+	if n := dst.failedRecords.Load(); n > 0 {
+		dst.repository.PackerManager.Wait()
+		return fmt.Errorf("synchronization failed: %d records not copied", n)
+	}
+
 	if !dst.builderOptions.NoCommit {
 		return dst.Commit()
 	} else {
