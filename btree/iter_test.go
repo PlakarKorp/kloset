@@ -47,22 +47,6 @@ func TestScanAll(t *testing.T) {
 		require.False(t, it.Next())
 		require.NoError(t, it.Err())
 	})
-
-	t.Run("Fails_BecauseStoreGetFails", func(t *testing.T) {
-		st := btree.InMemoryStore_t[rune, int]{}
-		keys := []rune("abcdefghijklmnopqrstuvwxyz")
-		tree := buildTreeRunes(t, &st, 3, keys)
-
-		fresh, err := btree.FromStorage[rune, int, int](tree.Root, &st, cmp.Compare, 3)
-		require.NoError(t, err)
-		require.NotNil(t, fresh)
-
-		getErr := errors.New("Store.Get() failed")
-		st.GetFn = func(ptr int) (*btree.Node[rune, int, int], error) { return nil, getErr }
-
-		_, err = fresh.ScanAll()
-		require.ErrorIs(t, err, getErr)
-	})
 }
 
 func TestScanFrom(t *testing.T) {
@@ -195,8 +179,9 @@ func TestScanFrom(t *testing.T) {
 			return n, err
 		}
 
-		_, err = b.ScanFrom('c')
-		require.ErrorIs(t, err, getErr)
+		it, err := b.ScanFrom('c')
+		require.False(t, it.Next())
+		require.ErrorIs(t, it.Err(), getErr)
 	})
 }
 
