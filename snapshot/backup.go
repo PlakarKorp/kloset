@@ -1458,6 +1458,7 @@ func (sourceCtx *sourceContext) buildDirpackNormal(builder *Builder, chunker *ch
 
 	for e, err := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
 		if err != nil {
+			pw.CloseWithError(err)
 			return objects.NilMac, err
 		}
 
@@ -1546,7 +1547,12 @@ func (sourceCtx *sourceContext) buildDirpackMerge(builder *Builder, chunker *chu
 		return objects.NilMac, err
 	}
 
-	for e := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
+	for e, err := range sourceCtx.scanLog.ListDirectPathnames(pathname, false) {
+		if err != nil {
+			pw.CloseWithError(err)
+			return objects.NilMac, err
+		}
+
 		if err := builder.AppContext().Err(); err != nil {
 			pw.CloseWithError(err)
 			return objects.NilMac, err
