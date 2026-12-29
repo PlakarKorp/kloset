@@ -51,8 +51,6 @@ type Node[K any, P comparable, V any] struct {
 	Keys     []K `msgpack:"keys"`
 	Pointers []P `msgpack:"pointers"`
 	Values   []V `msgpack:"values"`
-	Prev     *P  `msgpack:"prev,omitempty"` // unused for now
-	Next     *P  `msgpack:"next,omitempty"`
 }
 
 // BTree implements a B+tree.  K is the type for the key, V for the
@@ -253,12 +251,10 @@ func (b *BTree[K, P, V]) insert(key K, val V, overwrite bool) error {
 	}
 
 	new := node.split()
-	new.Next = node.Next
 	newptr, err := b.cache.Put(new)
 	if err != nil {
 		return err
 	}
-	node.Next = &newptr
 	if err := b.cache.Update(ptr, node); err != nil {
 		return err
 	}

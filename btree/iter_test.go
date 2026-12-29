@@ -153,7 +153,6 @@ func TestScanFrom(t *testing.T) {
 
 		n1, err := st.Get(ptr1)
 		require.NoError(t, err)
-		n1.Next = &ptr2
 		require.NoError(t, st.Update(ptr1, n1))
 
 		root := btree.Node[rune, int, int]{
