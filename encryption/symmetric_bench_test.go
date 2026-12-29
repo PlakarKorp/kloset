@@ -37,7 +37,7 @@ func BenchmarkEncryptStream(b *testing.B) {
 	config := enc.NewDefaultConfiguration()
 	key := benchKey(b)
 
-	for _, size := range []int{1 << 20, 16 << 20} {
+	for _, size := range []int{4 << 10, 1 << 20, 16 << 20} {
 		payload := benchPayload(b, size)
 		b.Run(humanSize(size), func(b *testing.B) {
 			b.SetBytes(int64(size))
@@ -79,5 +79,8 @@ func BenchmarkDecryptStream(b *testing.B) {
 }
 
 func humanSize(n int) string {
+	if n < 1<<20 {
+		return fmt.Sprintf("%dKiB", n>>10)
+	}
 	return fmt.Sprintf("%dMiB", n>>20)
 }
