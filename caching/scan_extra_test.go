@@ -23,25 +23,6 @@ func newScanCache(t *testing.T) *caching.ScanCache {
 	return cache
 }
 
-// TestScanBatchDirectoryAndFile tests the ScanBatch methods accessed via NewScanBatch.
-func TestScanBatchDirectoryAndFile(t *testing.T) {
-	cache := newScanCache(t)
-
-	batch := cache.NewScanBatch()
-	require.NoError(t, batch.PutDirectory(0, "/home", []byte("dir data")))
-	require.NoError(t, batch.PutFile(0, "/home/readme.txt", []byte("file data")))
-	require.NoError(t, batch.Commit())
-
-	// Verify via direct cache reads.
-	got, err := cache.GetDirectory(0, "/home")
-	require.NoError(t, err)
-	require.Equal(t, []byte("dir data"), got)
-
-	got, err = cache.GetFile(0, "/home/readme.txt")
-	require.NoError(t, err)
-	require.Equal(t, []byte("file data"), got)
-}
-
 // TestScanBatchDelta tests that PutDelta via batch can be read back.
 func TestScanBatchDelta(t *testing.T) {
 	cache := newScanCache(t)

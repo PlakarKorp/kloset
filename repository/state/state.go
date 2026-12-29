@@ -80,6 +80,12 @@ func (ls *State) ColourResource(rtype resources.Type, resource objects.MAC) erro
 	return ls.cache.PutColoured(de.Type, de.Blob, de.ToBytes())
 }
 
+// DeltaFilter returns the filter of the deltas written to this state, see
+// caching.ScanCache.DeltaFilter.
+func (ls *State) DeltaFilter() *caching.BlobFilter {
+	return ls.cache.DeltaFilter()
+}
+
 func (ls *State) HasColouredResource(rtype resources.Type, resource objects.MAC) (bool, error) {
 	return ls.cache.HasColoured(rtype, resource)
 }

@@ -1,6 +1,7 @@
 package caching
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -664,4 +665,93 @@ func (c *SQLState) closeStmts() {
 			stmt.Close()
 		}
 	}
+}
+
+// Limits for BuildDeltaFilter: start at 2 MiB (about 1.6M deltas) and grow
+// 4x at a time up to 128 MiB (about 107M deltas).
+const (
+	deltaFilterMinSize  = 2 << 20
+	deltaFilterMaxSize  = 128 << 20
+	deltaFilterPageSize = 4096
+)
+
+var ErrDeltaFilterTooLarge = errors.New("too many deltas for a blob filter")
+
+// BuildDeltaFilter returns a filter of every delta in the state cache at the
+// time of the call. Deltas inserted later are not in it, so it may only be
+// trusted for deltas the caller tracks by other means.
+//
+// It starts over with a larger filter whenever the deltas exceed what the
+// current one takes at `blobFilterBitsPerEntry'. It reads the table in short
+// pages so that the single connection of a read-write cache is never held
+// for long.
+func (c *SQLState) BuildDeltaFilter(ctx context.Context) (*BlobFilter, error) {
+sizes:
+	for size := uint64(deltaFilterMinSize); size <= deltaFilterMaxSize; size *= 4 {
+		bf := NewBlobFilter(size)
+		capacity := bf.Bits() / blobFilterBitsPerEntry
+
+		var cur deltaCursor
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+
+			n, err := c.addDeltaPage(ctx, bf, &cur)
+			if err != nil {
+				return nil, err
+			}
+
+			if bf.Count() > capacity {
+				continue sizes
+			}
+			if n < deltaFilterPageSize {
+				return bf, nil
+			}
+		}
+	}
+	return nil, ErrDeltaFilterTooLarge
+}
+
+// Key of the last delta read, after which the next page starts.
+type deltaCursor struct {
+	typ     int64
+	mac     objects.MAC
+	pid     int64
+	started bool
+}
+
+// Add the page of deltas following `cur' to `bf', advance `cur' and return
+// the number of deltas read. The rows are closed before returning so that
+// the connection is free between pages.
+func (c *SQLState) addDeltaPage(ctx context.Context, bf *BlobFilter, cur *deltaCursor) (int, error) {
+	var rows *sql.Rows
+	var err error
+	if !cur.started {
+		rows, err = c.db.QueryContext(ctx, `SELECT type, mac, packfile_id FROM deltas
+			ORDER BY type, mac, packfile_id LIMIT ?`, deltaFilterPageSize)
+	} else {
+		rows, err = c.db.QueryContext(ctx, `SELECT type, mac, packfile_id FROM deltas
+			WHERE (type, mac, packfile_id) > (?, ?, ?)
+			ORDER BY type, mac, packfile_id LIMIT ?`,
+			cur.typ, cur.mac[:], cur.pid, deltaFilterPageSize)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("delta filter: query deltas: %w", err)
+	}
+	defer rows.Close()
+
+	n := 0
+	for rows.Next() {
+		if err := rows.Scan(&cur.typ, macScanner{&cur.mac}, &cur.pid); err != nil {
+			return 0, fmt.Errorf("delta filter: scan delta: %w", err)
+		}
+		bf.Add(resources.Type(cur.typ), cur.mac)
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("delta filter: read deltas: %w", err)
+	}
+	cur.started = true
+	return n, nil
 }

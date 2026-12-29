@@ -18,6 +18,7 @@ package state
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -588,6 +589,12 @@ func mergeFromCache(tx *caching.SQLStateTx, from *caching.ScanCache) error {
 
 func (ls *LocalState) DelState(stateID objects.MAC) error {
 	return ls.cache.DelState(stateID)
+}
+
+// BuildDeltaFilter returns a filter of the deltas in the local state at the
+// time of the call, see caching.SQLState.BuildDeltaFilter.
+func (ls *LocalState) BuildDeltaFilter(ctx context.Context) (*caching.BlobFilter, error) {
+	return ls.cache.BuildDeltaFilter(ctx)
 }
 
 func (ls *LocalState) BlobExists(Type resources.Type, blobMAC objects.MAC) bool {
