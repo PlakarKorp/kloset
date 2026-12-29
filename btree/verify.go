@@ -52,6 +52,10 @@ func (b *BTree[K, P, V]) Verify() error {
 
 // ptrIdx is the pointer array index of the parent, aka the upper link to our cur node
 func (b *BTree[K, P, V]) verifyNode(cur, parent *Node[K, P, V], ptrIdx int, state *VerifyState) error {
+	minKeys := (b.Order - 1) / 2
+	if parent == nil {
+		minKeys = 1
+	}
 	state.VisitedCount++
 
 	// First check for the occupancy invariants.
@@ -60,12 +64,12 @@ func (b *BTree[K, P, V]) verifyNode(cur, parent *Node[K, P, V], ptrIdx int, stat
 			return fmt.Errorf("Leaf: broken invariant: Left-most leaf depth is different from current one's %v vs %v", state.LeafDepth, state.CurrDepth)
 		}
 
-		if len(cur.Keys) < (b.Order/2) || len(cur.Keys) >= b.Order {
-			return fmt.Errorf("Leaf: broken invariant: Keys occupancy, should be between %d and %d but got %d", (b.Order / 2), b.Order, len(cur.Keys))
+		if len(cur.Keys) < minKeys || len(cur.Keys) >= b.Order {
+			return fmt.Errorf("Leaf: broken invariant: Keys occupancy, should be between %d and %d but got %d", minKeys, b.Order-1, len(cur.Keys))
 		}
 
-		if len(cur.Values) < (b.Order/2) || len(cur.Values) >= b.Order {
-			return fmt.Errorf("Leaf: broken invariant: Values occupancy, should be between %d and %d but got %d", (b.Order / 2), b.Order, len(cur.Values))
+		if len(cur.Values) < minKeys || len(cur.Values) >= b.Order {
+			return fmt.Errorf("Leaf: broken invariant: Values occupancy, should be between %d and %d but got %d", minKeys, b.Order-1, len(cur.Values))
 		}
 
 		// This is impossible to reach, as isleaf uses this check but we keep it for documentation purpose
@@ -73,16 +77,16 @@ func (b *BTree[K, P, V]) verifyNode(cur, parent *Node[K, P, V], ptrIdx int, stat
 			return fmt.Errorf("Leaf: broken invariant: Pointers (child) is not empty")
 		}
 	} else {
-		if len(cur.Keys) < (b.Order/2) || len(cur.Keys) >= b.Order {
-			return fmt.Errorf("InternalNode: broken invariant: Keys occupancy, should be between %d and %d but got %d", (b.Order / 2), b.Order, len(cur.Keys))
+		if len(cur.Keys) < minKeys || len(cur.Keys) >= b.Order {
+			return fmt.Errorf("InternalNode: broken invariant: Keys occupancy, should be between %d and %d but got %d", minKeys, b.Order-1, len(cur.Keys))
 		}
 
 		if len(cur.Values) != 0 {
 			return fmt.Errorf("InteralNode: broken invariant: Values is not empty")
 		}
 
-		if len(cur.Pointers) < (b.Order/2) || len(cur.Pointers) >= (b.Order+1) {
-			return fmt.Errorf("InternalNode: broken invariant: Pointers occupancy, should be between %d and %d but got %d", (b.Order / 2), b.Order, len(cur.Pointers))
+		if len(cur.Pointers) < minKeys+1 || len(cur.Pointers) >= (b.Order+1) {
+			return fmt.Errorf("InternalNode: broken invariant: Pointers occupancy, should be between %d and %d but got %d", minKeys+1, b.Order, len(cur.Pointers))
 		}
 	}
 
